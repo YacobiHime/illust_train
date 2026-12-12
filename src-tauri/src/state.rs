@@ -29,6 +29,8 @@ pub struct AppState {
     pub mistakes: Vec<Mistake>,
     /// 線・楕円のチェックをした画像のパス → 測った結果
     pub ink_checks: BTreeMap<String, InkCheck>,
+    /// 定点観測のお題（fixed.js）
+    pub fixed_themes: Vec<FixedTheme>,
 }
 
 impl Default for AppState {
@@ -43,6 +45,7 @@ impl Default for AppState {
             studies: BTreeMap::new(),
             mistakes: Vec::new(),
             ink_checks: BTreeMap::new(),
+            fixed_themes: Vec::new(),
         }
     }
 }
@@ -77,6 +80,8 @@ pub struct Settings {
     pub copy_dir: Option<String>,
     /// 模写の候補を出すフォルダ（絵師ごとのフォルダ名）。空ならすべて
     pub copy_group: String,
+    /// 定点観測の最初のお題を用意したか（全部消したあとに、また足さないため）
+    pub fixed_seeded: bool,
 }
 
 impl Default for Settings {
@@ -99,6 +104,7 @@ impl Default for Settings {
             mini_on_start: true,
             copy_dir: None,
             copy_group: String::new(),
+            fixed_seeded: false,
         }
     }
 }
@@ -161,6 +167,24 @@ pub struct Checks {
 pub struct ArtMeta {
     pub kind: String,
     pub note: String,
+    /// 定点観測のお題の id（空なら定点観測の絵ではない）
+    pub fixed: String,
+}
+
+/// 定点観測のお題。月に1回、同じ条件で描く
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct FixedTheme {
+    pub id: String,
+    pub name: String,
+    /// 何をどう描くか
+    pub desc: String,
+    /// 描く時間（分）
+    pub minutes: u32,
+    /// お題を足した日 "YYYY-MM-DD"
+    pub added: String,
+    /// やめたお題（絵は残す）
+    pub archived: bool,
 }
 
 /// 模写した原画1枚ぶんの、記憶で描き直す予定（間をあけて描き直す。study.js が計算する）
@@ -434,6 +458,35 @@ mod tests {
         assert_eq!(c.items[0].m["err"], 1.25);
         // 画面から null が来たら読めない（画面側で数にしてから送る）
         assert!(serde_json::from_str::<InkItem>(r#"{"kind":"line","m":{"wob":null}}"#).is_err());
+    }
+
+    #[test]
+    fn fixed_themes_roundtrip() {
+        let d = temp_dir("fixed");
+        let mut s = AppState::default();
+        assert!(s.fixed_themes.is_empty());
+        assert!(!s.settings.fixed_seeded);
+        s.settings.fixed_seeded = true;
+        s.fixed_themes.push(FixedTheme {
+            id: "face".into(),
+            name: "顔".into(),
+            desc: "正面・斜め・横".into(),
+            minutes: 15,
+            added: "2026-12-13".into(),
+            archived: false,
+        });
+        s.artworks.insert(
+            "2026-12-13_顔.png".into(),
+            ArtMeta { kind: "free".into(), note: String::new(), fixed: "face".into() },
+        );
+        save_to(&d, &s).unwrap();
+        let back = load_from(&d).unwrap();
+        assert!(back.settings.fixed_seeded);
+        assert_eq!(back.fixed_themes[0].minutes, 15);
+        assert_eq!(back.artworks["2026-12-13_顔.png"].fixed, "face");
+        // 前の版の記録（fixed が無い）も読める
+        let old: ArtMeta = serde_json::from_str(r#"{"kind":"copy","note":"x"}"#).unwrap();
+        assert_eq!(old.fixed, "");
     }
 
     #[test]

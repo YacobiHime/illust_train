@@ -39,6 +39,7 @@ const defaultState = () => ({
     reminder_on: false, reminder_time: '21:00', reminder_cue: '',
     sai2_exe: null, canvas_template: null, mini_on_start: true,
     copy_dir: null, copy_group: '',
+    fixed_seeded: false,
   },
   completed: [],
   box_count: 0,
@@ -47,12 +48,13 @@ const defaultState = () => ({
   studies: {},
   mistakes: [],
   ink_checks: {},
+  fixed_themes: [],
 });
 
 function normalize(s) {
   const d = defaultState();
   s = s || {};
-  return {
+  const out = {
     ...d, ...s,
     settings: { ...d.settings, ...(s.settings || {}) },
     completed: Array.isArray(s.completed) ? s.completed : [],
@@ -61,7 +63,14 @@ function normalize(s) {
     studies: s.studies && typeof s.studies === 'object' && !Array.isArray(s.studies) ? s.studies : {},
     mistakes: Array.isArray(s.mistakes) ? s.mistakes : [],
     ink_checks: s.ink_checks && typeof s.ink_checks === 'object' && !Array.isArray(s.ink_checks) ? s.ink_checks : {},
+    fixed_themes: Array.isArray(s.fixed_themes) ? s.fixed_themes : [],
   };
+  // 定点観測の最初のお題は1回だけ用意する（全部やめたり消したりしても、また足さない）
+  if (!out.settings.fixed_seeded) {
+    if (!out.fixed_themes.length) out.fixed_themes = Fixed.seed(dateKey());
+    out.settings.fixed_seeded = true;
+  }
+  return out;
 }
 
 let S = defaultState();
@@ -490,7 +499,8 @@ function renderStart() {
         <button class="link small" data-action="show-all">${showAll ? 'いつもの画面をたたむ' : 'いつもの画面を見る'}</button>
       </div>
       ${moodSummary()}
-      ${nudge}`;
+      ${nudge}
+      ${FixedView.startLine(false)}`;
     return;
   }
   const mins = Math.round((rec.draw_sec || 0) / 60);
@@ -507,6 +517,7 @@ function renderStart() {
     <div class="start-foot">
       <button class="small" data-action="start" data-mood="-1">もう少し描く</button>
       ${dueLine()}
+      ${FixedView.startLine(true)}
     </div>
     ${rec.mood_after ? moodSummary() : ''}`;
 }
@@ -674,6 +685,7 @@ function renderToday() {
   renderFreePlan();
   renderPick();
   renderStudy();
+  FixedView.renderToday();
   renderChecklist();
 }
 
@@ -1010,10 +1022,12 @@ async function loadGallery(rearm = false) {
   $('#watch-dir').textContent = dir || '未設定';
   if (!Backend.isTauri) {
     $('#gallery').innerHTML = '<div class="card empty">作品の一覧はアプリ版（Tauri）で使えます。</div>';
+    FixedView.render();
     return;
   }
   if (!dir) {
     $('#gallery').innerHTML = '<div class="card empty">「フォルダを選ぶ」で、SAI2から画像を書き出しているフォルダを選んでください。</div>';
+    FixedView.render();
     return;
   }
   const showError = (msg) => {
@@ -1022,6 +1036,7 @@ async function loadGallery(rearm = false) {
     $('#gallery-count').textContent = '';
     $('#gallery').innerHTML = `<div class="card empty">${esc(msg)}<br>外付けドライブなどの場合は、つないでから「読み込み直す」を押してください。</div>`;
     renderCompare();
+    FixedView.render();
   };
   if (rearm || G.armedDir !== dir) {
     const err = await armWatch(dir);
@@ -1042,6 +1057,7 @@ const kindOf = (item) => (S.artworks[item.rel] && S.artworks[item.rel].kind) || 
 const kindLabel = (k) => (ART_KINDS.find((x) => x.id === k) || ART_KINDS[0]).label;
 
 function renderGallery() {
+  FixedView.render();
   const items = G.items.filter((i) => G.filter === 'all' || kindOf(i) === G.filter);
   $('#gallery-count').textContent = `${items.length}枚`;
   if (!items.length) {
@@ -1120,6 +1136,8 @@ function openArt(rel) {
   $('#modal-info').innerHTML = `${esc(jpDate(item.date))}${item.date_from_name ? '' : '（更新日時より）'}<br>${esc(item.rel)}`;
   $('#modal-kind').value = meta.kind || '';
   $('#modal-note').value = meta.note || '';
+  $('#modal-fixed').innerHTML = FixedView.modalOptions(meta.fixed || '');
+  $('#modal-fixed').value = meta.fixed || '';
   $('#modal').hidden = false;
 }
 function updateArtMeta() {
@@ -1127,8 +1145,9 @@ function updateArtMeta() {
   if (!item) return;
   const kind = $('#modal-kind').value;
   const note = $('#modal-note').value.trim();
-  if (!kind && !note) delete S.artworks[item.rel];
-  else S.artworks[item.rel] = { kind, note };
+  const fixed = $('#modal-fixed').value;
+  if (!kind && !note && !fixed) delete S.artworks[item.rel];
+  else S.artworks[item.rel] = { kind, note, fixed };
   save();
 }
 function closeModal() {
@@ -1567,6 +1586,11 @@ document.addEventListener('click', (ev) => {
       showAll = !showAll;
       renderStart();
       break;
+    case 'fx-show':
+      showTab('today');
+      if (!showAll && document.body.classList.contains('pre-start')) { showAll = true; renderStart(); }
+      $('#fixed-today').scrollIntoView({ behavior: 'smooth', block: 'start' });
+      break;
     case 'go-reminder':
       showTab('settings');
       $('#reminder-card').scrollIntoView({ block: 'start' });
@@ -1646,6 +1670,10 @@ document.addEventListener('change', (ev) => {
     renderGallery();
   } else if (t.id === 'modal-kind') {
     updateArtMeta();
+  } else if (t.id === 'modal-fixed') {
+    updateArtMeta();
+    save(true);
+    FixedView.render();
   } else if (t.id === 'memo' || t.id === 'modal-note') {
     // 入力欄から離れたら、待たずにすぐ保存する
     save(true);
@@ -1691,6 +1719,7 @@ document.addEventListener('keydown', (ev) => {
 // ---------- 起動 ----------
 async function init() {
   Check.bind();
+  FixedView.bind();
   try {
     S = normalize(await Backend.load());
   } catch (e) {
