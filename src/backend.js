@@ -72,6 +72,8 @@ const Backend = (() => {
       notifyReference: (event, payload) => T.event.emitTo('reference', event, payload),
       /** 1つの画像ファイルを表示できるようにする（記憶で描く原画の小さな絵） */
       allowFile: (path) => T.core.invoke('allow_asset_file', { path }),
+      /** 画像ファイルの中身（ArrayBuffer）。線・楕円のチェックで画素を数えるため */
+      readImage: (path) => T.core.invoke('read_image', { path }),
 
       // ---- 続けるための仕組み ----
       /** SAI2 を開く（もう起動していれば前に出す）→ { launched, running, focused, file, notes } */
@@ -124,6 +126,7 @@ const Backend = (() => {
     onStudyRecord: async () => {},
     notifyReference: async () => {},
     allowFile: async () => { throw new Error('アプリ版でだけ表示できます'); },
+    readImage: async () => { throw new Error('ブラウザでは「画像を開く」で選んでください'); },
     startDrawing: async () => ({ launched: false, running: false, focused: false, file: null, notes: [] }),
     detectSai2: async () => null,
     pickFile: async () => null,

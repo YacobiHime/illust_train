@@ -27,6 +27,8 @@ pub struct AppState {
     pub studies: BTreeMap<String, Study>,
     /// 原画と比べて見つけたずれの記録（古い順）
     pub mistakes: Vec<Mistake>,
+    /// 線・楕円のチェックをした画像のパス → 測った結果
+    pub ink_checks: BTreeMap<String, InkCheck>,
 }
 
 impl Default for AppState {
@@ -40,6 +42,7 @@ impl Default for AppState {
             artworks: BTreeMap::new(),
             studies: BTreeMap::new(),
             mistakes: Vec::new(),
+            ink_checks: BTreeMap::new(),
         }
     }
 }
@@ -198,6 +201,27 @@ pub struct Mistake {
     pub note: String,
     /// 記憶で描いたとき、思い出せた度合い（1〜3、0＝模写）
     pub recall: u8,
+}
+
+/// 線・楕円のチェック（1枚の画像）
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct InkCheck {
+    /// 絵を描いた日 "YYYY-MM-DD"（作品の日付。分からなければチェックした日）
+    pub date: String,
+    /// ファイル名
+    pub name: String,
+    pub items: Vec<InkItem>,
+}
+
+/// 測った楕円・直線1つ
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct InkItem {
+    /// "ellipse"（楕円）/ "line"（直線）
+    pub kind: String,
+    /// 測った値と形（inkcheck.js の結果。err・spread などは %、形は元の画像の画素の座標）
+    pub m: BTreeMap<String, f64>,
 }
 
 fn data_dir(app: &AppHandle) -> Result<PathBuf, String> {
@@ -385,6 +409,31 @@ mod tests {
         assert_eq!(back.studies["C:/x/a.png"].due, "2026-12-15");
         assert_eq!(back.mistakes[0].tags, vec!["eye-high".to_string()]);
         assert_eq!(back.mistakes[0].recall, 2);
+        assert!(back.ink_checks.is_empty());
+    }
+
+    #[test]
+    fn ink_checks_roundtrip() {
+        let d = temp_dir("ink");
+        let mut s = AppState::default();
+        let mut m = BTreeMap::new();
+        m.insert("err".to_string(), 1.25);
+        m.insert("cx".to_string(), 120.5);
+        s.ink_checks.insert(
+            "C:/x/楕円.png".into(),
+            InkCheck {
+                date: "2026-12-13".into(),
+                name: "楕円.png".into(),
+                items: vec![InkItem { kind: "ellipse".into(), m }],
+            },
+        );
+        save_to(&d, &s).unwrap();
+        let back = load_from(&d).unwrap();
+        let c = &back.ink_checks["C:/x/楕円.png"];
+        assert_eq!(c.items[0].kind, "ellipse");
+        assert_eq!(c.items[0].m["err"], 1.25);
+        // 画面から null が来たら読めない（画面側で数にしてから送る）
+        assert!(serde_json::from_str::<InkItem>(r#"{"kind":"line","m":{"wob":null}}"#).is_err());
     }
 
     #[test]

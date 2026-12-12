@@ -212,6 +212,50 @@ pub fn allow_image_file(app: &AppHandle, path: &str) -> Result<(), String> {
         .map_err(|e| format!("画像の表示許可に失敗しました: {e}"))
 }
 
+/// 線・楕円のチェックで読む画像の大きさの上限
+const MAX_IMAGE_BYTES: u64 = 80 * 1024 * 1024;
+
+/// 線・楕円のチェック用に、画像ファイルの中身を読む（画面で画素を数えるため。画像以外は読まない）
+pub fn read_image_file(path: &str) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    // ネットワーク上の場所（\\server\share）や特別な書き方の場所は読まない（勝手に接続しないため）
+    if path.starts_with("\\\\") || path.starts_with("//") {
+        return Err("ネットワーク上の画像は読めません。パソコンに保存してから開いてください".into());
+    }
+    let p = PathBuf::from(path);
+    let ext = p
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    if !crate::artworks::IMAGE_EXTS.contains(&ext.as_str()) {
+        return Err("画像ファイル（PNG・JPG など）ではありません".into());
+    }
+    // 名前だけ画像の、別のファイルへのリンクは読まない
+    let link = std::fs::symlink_metadata(&p).map_err(|_| format!("ファイルが見つかりません: {path}"))?;
+    if link.file_type().is_symlink() {
+        return Err("リンクではなく、画像ファイルそのものを選んでください".into());
+    }
+    let file = std::fs::File::open(&p).map_err(|_| format!("ファイルが見つかりません: {path}"))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("画像を読めませんでした: {e}"))?;
+    if !meta.is_file() {
+        return Err(format!("ファイルが見つかりません: {path}"));
+    }
+    if meta.len() > MAX_IMAGE_BYTES {
+        return Err("画像が大きすぎます（80MBまで）".into());
+    }
+    // 読んでいる間にファイルが大きくなっても、上限より多くは読まない
+    let mut buf = Vec::with_capacity(meta.len() as usize);
+    file.take(MAX_IMAGE_BYTES + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("画像を読めませんでした: {e}"))?;
+    if buf.len() as u64 > MAX_IMAGE_BYTES {
+        return Err("画像が大きすぎます（80MBまで）".into());
+    }
+    Ok(buf)
+}
+
 /// ジェスチャー用：フォルダの中の画像を探し、その画像ファイルだけを表示できるようにする
 /// （フォルダごと許可すると、画像以外のファイルまで画面から読めてしまうため）
 pub fn allow_and_scan(app: &AppHandle, dir: &str) -> Result<Vec<crate::artworks::Artwork>, String> {
@@ -271,5 +315,26 @@ mod tests {
         let back: OpenRequest = serde_json::from_str(&json).unwrap();
         assert_eq!(back.image, r.image);
         assert!(!json.contains('\n'));
+    }
+
+    #[test]
+    fn read_image_file_only_reads_images() {
+        let dir = std::env::temp_dir().join(format!("oekaki-read-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = dir.join("線.png");
+        std::fs::write(&png, b"\x89PNG fake").unwrap();
+        let txt = dir.join("secret.txt");
+        std::fs::write(&txt, b"secret").unwrap();
+        assert_eq!(read_image_file(png.to_str().unwrap()).unwrap(), b"\x89PNG fake");
+        assert!(read_image_file(txt.to_str().unwrap()).is_err());
+        assert!(read_image_file(dir.join("none.png").to_str().unwrap()).is_err());
+        // フォルダの名前が .png でも読まない
+        let fake_dir = dir.join("folder.png");
+        std::fs::create_dir_all(&fake_dir).unwrap();
+        assert!(read_image_file(fake_dir.to_str().unwrap()).is_err());
+        // ネットワーク上の場所は読まない
+        assert!(read_image_file(r"\\server\share\a.png").is_err());
+        assert!(read_image_file("//server/share/a.png").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -46,6 +46,7 @@ const defaultState = () => ({
   artworks: {},
   studies: {},
   mistakes: [],
+  ink_checks: {},
 });
 
 function normalize(s) {
@@ -59,6 +60,7 @@ function normalize(s) {
     artworks: s.artworks || {},
     studies: s.studies && typeof s.studies === 'object' && !Array.isArray(s.studies) ? s.studies : {},
     mistakes: Array.isArray(s.mistakes) ? s.mistakes : [],
+    ink_checks: s.ink_checks && typeof s.ink_checks === 'object' && !Array.isArray(s.ink_checks) ? s.ink_checks : {},
   };
 }
 
@@ -598,6 +600,7 @@ function renderTask() {
   }
   body += `<div class="task-buttons">
       <button class="small" data-url="${esc(l.url)}">公式ページを開く</button>
+      ${Check.LINE_EXERCISES.includes(e.id) ? '<button class="small" data-action="ck-open-today" title="書き出した画像で、楕円・直線のずれを測る">書き出した絵をチェック</button>' : ''}
       ${e.counter ? '' : `<button class="small primary" data-action="complete-ex" data-id="${esc(e.id)}">この演習を完了にする</button>`}
     </div>`;
   $('#today-task').innerHTML = body;
@@ -1196,6 +1199,7 @@ function renderHistory() {
   renderMoodChart();
   renderMistakes();
   renderStudyList();
+  Check.renderTrend();
 
   const memos = Object.entries(S.days).filter(([, d]) => d.memo).sort((a, b) => (a[0] < b[0] ? 1 : -1));
   $('#memo-list').innerHTML = memos.length
@@ -1440,6 +1444,7 @@ function showTab(name) {
   if (name === 'today') renderToday();
   if (name === 'lessons') renderLessons();
   if (name === 'gallery') loadGallery();
+  if (name === 'check') Check.onShow();
   if (name === 'history') renderHistory();
   if (name === 'settings') renderSettings();
 }
@@ -1685,6 +1690,7 @@ document.addEventListener('keydown', (ev) => {
 
 // ---------- 起動 ----------
 async function init() {
+  Check.bind();
   try {
     S = normalize(await Backend.load());
   } catch (e) {

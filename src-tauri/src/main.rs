@@ -109,6 +109,15 @@ async fn allow_asset_file(app: AppHandle, path: String) -> Result<(), String> {
         .map_err(|e| e.to_string())?
 }
 
+/// 線・楕円のチェック用に、画像ファイルの中身をそのまま返す
+#[tauri::command]
+async fn read_image(path: String) -> Result<tauri::ipc::Response, String> {
+    tauri::async_runtime::spawn_blocking(move || reference::read_image_file(&path))
+        .await
+        .map_err(|e| e.to_string())?
+        .map(tauri::ipc::Response::new)
+}
+
 #[tauri::command]
 async fn scan_folder(app: AppHandle, dir: String) -> Result<Vec<Artwork>, String> {
     tauri::async_runtime::spawn_blocking(move || reference::allow_and_scan(&app, &dir))
@@ -265,6 +274,7 @@ fn main() {
             shortcut_status,
             allow_asset_file,
             scan_folder,
+            read_image,
             start_drawing,
             detect_sai2,
             set_session_running,
