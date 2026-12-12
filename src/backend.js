@@ -1,0 +1,140 @@
+'use strict';
+// Rust 側（Tauri）とのやり取りをまとめる。
+// Tauri の外（普通のブラウザ）で開いたときは、localStorage を使う簡易版になる
+// （画面の確認用。作品フォルダの機能は使えない）。
+
+const Backend = (() => {
+  const T = window.__TAURI__;
+
+  if (T && T.core) {
+    const win = () => T.window.getCurrentWindow();
+    return {
+      isTauri: true,
+      load: () => T.core.invoke('load_state'),
+      save: (data) => T.core.invoke('save_state', { data }),
+      setWatchDir: (dir) => T.core.invoke('set_watch_dir', { dir }),
+      scan: (dir) => T.core.invoke('scan_artworks', { dir }),
+      onArtworksChanged: (cb) => T.event.listen('artworks-changed', cb),
+      // v（更新日時）を付けると、同じ名前で書き出し直した画像も新しく読み込まれる（Rust 側はクエリを無視する）
+      fileSrc: (path, v) => T.core.convertFileSrc(path) + (v ? `?v=${v}` : ''),
+      pickDir: async (title) => {
+        const r = await T.dialog.open({ directory: true, multiple: false, title: title || 'SAI2で書き出した画像のフォルダ' });
+        return typeof r === 'string' ? r : null;
+      },
+      openUrl: (url) => T.opener.openUrl(url),
+      setAlwaysOnTop: (on) => win().setAlwaysOnTop(on),
+      getSize: async () => {
+        const w = win();
+        const size = await w.innerSize();
+        const scale = await w.scaleFactor();
+        return { w: size.width / scale, h: size.height / scale };
+      },
+      setSize: (w, h) => {
+        const LogicalSize = (T.dpi && T.dpi.LogicalSize) || T.window.LogicalSize;
+        return win().setSize(new LogicalSize(w, h));
+      },
+      /** ミニ表示から戻すために、大きさ・位置・最大化を覚えておく */
+      getWindowState: async () => {
+        const w = win();
+        const [size, pos, scale, maximized] = await Promise.all([w.innerSize(), w.outerPosition(), w.scaleFactor(), w.isMaximized()]);
+        return { w: size.width / scale, h: size.height / scale, x: pos.x, y: pos.y, maximized };
+      },
+      restoreWindowState: async (st) => {
+        const w = win();
+        const LogicalSize = (T.dpi && T.dpi.LogicalSize) || T.window.LogicalSize;
+        const PhysicalPosition = (T.dpi && T.dpi.PhysicalPosition) || T.window.PhysicalPosition;
+        await w.setSize(new LogicalSize(st.w, st.h));
+        await w.setPosition(new PhysicalPosition(st.x, st.y));
+        if (st.maximized) await w.maximize();
+      },
+      attention: () => win().requestUserAttention(2), // 2 = Informational（タスクバーを点滅）
+      /** 窓を閉じる前に cb(event) を待つ（cb の後に Tauri が窓を閉じる。event.preventDefault() で閉じない） */
+      onCloseRequested: (cb) => win().onCloseRequested(cb),
+      hide: () => win().hide(),
+
+      // ---- お手本窓 ----
+      /** req = { mode, guide, image }。前回の位置と大きさはお手本窓が localStorage に覚えている */
+      openReference: (req) => {
+        let geom = null;
+        try {
+          geom = JSON.parse(localStorage.getItem('oekaki-ref-prefs') || '{}').win || null;
+        } catch (_) { /* 壊れていたら既定の位置 */ }
+        return T.core.invoke('open_reference', { req, geom });
+      },
+      setClickThrough: (on) => T.core.invoke('set_click_through', { on }),
+      getClickThrough: () => T.core.invoke('get_click_through'),
+      shortcutStatus: () => T.core.invoke('shortcut_status'),
+      onRefThrough: (cb) => T.event.listen('ref:through', (e) => cb(!!e.payload)),
+      onGestureFinished: (cb) => T.event.listen('gesture-finished', (e) => cb(e.payload || {})),
+      /** お手本窓で「ずれを記録」→ cb({ kind, path, tags, note, recall }) */
+      onStudyRecord: (cb) => T.event.listen('study:record', (e) => cb(e.payload || {})),
+      /** お手本窓に知らせる（記録した結果など） */
+      notifyReference: (event, payload) => T.event.emitTo('reference', event, payload),
+      /** 1つの画像ファイルを表示できるようにする（記憶で描く原画の小さな絵） */
+      allowFile: (path) => T.core.invoke('allow_asset_file', { path }),
+
+      // ---- 続けるための仕組み ----
+      /** SAI2 を開く（もう起動していれば前に出す）→ { launched, running, focused, file, notes } */
+      startDrawing: () => T.core.invoke('start_drawing'),
+      detectSai2: () => T.core.invoke('detect_sai2'),
+      pickFile: async (title, name, extensions) => {
+        const r = await T.dialog.open({ multiple: false, directory: false, title, filters: [{ name, extensions }] });
+        return typeof r === 'string' ? r : null;
+      },
+      setSessionRunning: (on) => T.core.invoke('set_session_running', { on }),
+      trayOk: () => T.core.invoke('tray_ok'),
+      previewReminder: () => T.core.invoke('reminder_preview'),
+      getAutostart: () => T.core.invoke('get_autostart'),
+      setAutostart: (on) => T.core.invoke('set_autostart', { on }),
+      quit: () => T.core.invoke('quit_app'),
+      /** お知らせの小窓で気分を押した → cb({ mood }) */
+      onHabitStart: (cb) => T.event.listen('habit:start', (e) => cb(e.payload || {})),
+      /** お知らせの小窓で「今日は休む」 */
+      onHabitRest: (cb) => T.event.listen('habit:rest', () => cb()),
+      /** トレイの「終了」。保存してから quit() を呼ぶ */
+      onAppQuit: (cb) => T.event.listen('app:quit', () => cb()),
+    };
+  }
+
+  const KEY = 'oekaki-renshu-state';
+  return {
+    isTauri: false,
+    load: async () => JSON.parse(localStorage.getItem(KEY) || 'null'),
+    save: async (data) => localStorage.setItem(KEY, JSON.stringify(data)),
+    setWatchDir: async () => {},
+    scan: async () => [],
+    onArtworksChanged: async () => {},
+    fileSrc: (p) => p,
+    pickDir: async () => null,
+    openUrl: async (url) => { window.open(url, '_blank', 'noopener'); },
+    setAlwaysOnTop: async () => {},
+    getSize: async () => null,
+    setSize: async () => {},
+    getWindowState: async () => null,
+    restoreWindowState: async () => {},
+    attention: async () => {},
+    onCloseRequested: async () => {},
+    hide: async () => {},
+    openReference: async () => { throw new Error('お手本窓はアプリ版でだけ使えます'); },
+    setClickThrough: async () => false,
+    getClickThrough: async () => false,
+    shortcutStatus: async () => null,
+    onRefThrough: async () => {},
+    onGestureFinished: async () => {},
+    onStudyRecord: async () => {},
+    notifyReference: async () => {},
+    allowFile: async () => { throw new Error('アプリ版でだけ表示できます'); },
+    startDrawing: async () => ({ launched: false, running: false, focused: false, file: null, notes: [] }),
+    detectSai2: async () => null,
+    pickFile: async () => null,
+    setSessionRunning: async () => {},
+    trayOk: async () => false,
+    previewReminder: async () => { throw new Error('お知らせはアプリ版でだけ使えます'); },
+    getAutostart: async () => false,
+    setAutostart: async () => false,
+    quit: async () => {},
+    onHabitStart: async () => {},
+    onHabitRest: async () => {},
+    onAppQuit: async () => {},
+  };
+})();

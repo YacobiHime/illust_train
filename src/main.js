@@ -1,0 +1,1753 @@
+'use strict';
+
+// ---------- 小さな道具 ----------
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const WEEKDAYS = ['日', '月', '火', '水', '木', '金', '土'];
+
+function dateKey(d = new Date()) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+function parseKey(k) {
+  const [y, m, d] = k.split('-').map(Number);
+  return new Date(y, m - 1, d);
+}
+function addDays(d, n) {
+  const r = new Date(d);
+  r.setDate(r.getDate() + n);
+  return r;
+}
+function jpDate(k) {
+  const d = parseKey(k);
+  return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日（${WEEKDAYS[d.getDay()]}）`;
+}
+function toast(msg) {
+  const el = $('#toast');
+  el.textContent = msg;
+  el.hidden = false;
+  clearTimeout(toast.t);
+  toast.t = setTimeout(() => { el.hidden = true; }, 3500);
+}
+
+// ---------- 記録（Rust 側の AppState と同じ形） ----------
+const defaultState = () => ({
+  version: 1,
+  settings: {
+    watch_dir: null, warmup_min: 5, drill_min: 10, free_min: 15, sound: true, auto_advance: true, always_on_top: false,
+    weekly_target: 5, min_minutes: 2,
+    reminder_on: false, reminder_time: '21:00', reminder_cue: '',
+    sai2_exe: null, canvas_template: null, mini_on_start: true,
+    copy_dir: null, copy_group: '',
+  },
+  completed: [],
+  box_count: 0,
+  days: {},
+  artworks: {},
+  studies: {},
+  mistakes: [],
+});
+
+function normalize(s) {
+  const d = defaultState();
+  s = s || {};
+  return {
+    ...d, ...s,
+    settings: { ...d.settings, ...(s.settings || {}) },
+    completed: Array.isArray(s.completed) ? s.completed : [],
+    days: s.days || {},
+    artworks: s.artworks || {},
+    studies: s.studies && typeof s.studies === 'object' && !Array.isArray(s.studies) ? s.studies : {},
+    mistakes: Array.isArray(s.mistakes) ? s.mistakes : [],
+  };
+}
+
+let S = defaultState();
+let todayKey = dateKey();
+/** 記録を読めなかったときは、空の記録で上書きしないよう保存を止める */
+let loadFailed = false;
+
+/** その日の記録（無ければ作る） */
+function dayRecord(key) {
+  if (!S.days[key]) {
+    S.days[key] = {
+      checks: { warmup: false, drill: false, free: false, memo: false }, memo: '', warmup_picks: [], sessions: 0,
+      gestures: 0, ok: false, draw_sec: 0, rest: false, quiet: false, mood_before: 0, mood_after: 0, next: '',
+      copy_offer: [], copy_rerolls: 0, copy_pick: '',
+    };
+  }
+  return S.days[key];
+}
+const today = () => dayRecord(todayKey);
+
+let saveTimer = null;
+let dirty = false;
+/** 保存は1つずつ順に行う（前の保存が終わる前に次を始めない）。終了前はこれを待つ */
+let saving = Promise.resolve();
+function writeNow() {
+  clearTimeout(saveTimer);
+  saveTimer = null;
+  if (!dirty || loadFailed) return saving;
+  dirty = false;
+  saving = saving.then(() => Backend.save(S)).catch((e) => {
+    dirty = true;
+    toast('保存できませんでした：' + e);
+  });
+  return saving;
+}
+function save(immediate = false) {
+  if (loadFailed) return;
+  dirty = true;
+  clearTimeout(saveTimer);
+  if (immediate) writeNow();
+  else saveTimer = setTimeout(writeNow, 300);
+}
+
+// ---------- レッスン ----------
+const ALL_EX = CURRICULUM.flatMap((l) => l.exercises.map((e) => ({ ...e, lesson: l })));
+const EX = Object.fromEntries(ALL_EX.map((e) => [e.id, e]));
+const isDone = (id) => S.completed.includes(id);
+
+function setDone(id, on) {
+  const i = S.completed.indexOf(id);
+  if (on && i < 0) S.completed.push(id);
+  if (!on && i >= 0) S.completed.splice(i, 1);
+}
+function lessonDone(l) {
+  // 演習がすべて任意のレッスン（25テクスチャ）は、全部にチェックが付いたときだけ完了
+  const required = l.exercises.filter((e) => !e.optional);
+  return (required.length ? required : l.exercises).every((e) => isDone(e.id));
+}
+function lessonStarted(l) {
+  return l.exercises.some((e) => isDone(e.id)) || (l.id === 'c250' && S.box_count > 0);
+}
+function currentLesson() {
+  return CURRICULUM.find((l) => !l.optional && !lessonDone(l)) || null;
+}
+function currentExercise() {
+  const l = currentLesson();
+  return l ? l.exercises.find((e) => !e.optional && !isDone(e.id)) : null;
+}
+function setBoxCount(n) {
+  S.box_count = Math.max(0, Math.min(9999, n));
+  setDone('c250-boxes', S.box_count >= 250);
+}
+
+// ---------- ウォームアップくじ ----------
+function warmupCandidates() {
+  const c = ALL_EX.filter((e) => e.warmup && isDone(e.id)).map((e) => e.id);
+  for (const f of WARMUP_FALLBACK) if (c.length < 2 && !c.includes(f)) c.push(f);
+  return c;
+}
+function drawWarmup() {
+  const pool = warmupCandidates();
+  const picks = [];
+  while (picks.length < 2 && pool.length) picks.push(pool.splice(Math.floor(Math.random() * pool.length), 1)[0]);
+  today().warmup_picks = picks;
+  save();
+}
+
+// ---------- タイマー ----------
+// dayKey … セッションを始めた日。日付をまたいでも、チェックはこの日に付ける
+// runMs/runSince … このセッションで実際にタイマーが動いていた時間（一時停止中・スリープ中は数えない）
+// flushedMs … そのうち、もう記録（draw_sec）に足した分／okDone … 「今日はOK」の時間を越えた
+const T = {
+  mode: 'normal', phases: [], idx: 0, running: false, endsAt: 0, remaining: 0, finished: false, dayKey: null,
+  runMs: 0, runSince: 0, flushedMs: 0, lastTick: 0, okDone: false,
+};
+/** これより長く時計が止まっていたら（PCのスリープなど）、その間は描いた時間に数えない */
+const SLEEP_GAP_MS = 3 * 60 * 1000;
+/** 時間切れから これ以上遅れて気づいたら（PCのスリープなど）、自動でチェックも次へも進めない */
+const LATE_LIMIT_MS = 60 * 1000;
+const defaultMode = () => (new Date().getDay() === 6 ? 'free' : 'normal'); // 土曜は全部自由描き
+const PHASE_HINTS = {
+  warmup: '終えた演習から2つ、少しずつ。上手さより、迷わず引くことを意識する。',
+  drill: '手ぶれ補正オフ・Ctrl+Z禁止・拡大回転なし。1ページ終わらなくてよい。',
+  free: '好きな絵を描く時間。模写でもオリジナルでもよい。この時間は削らない。',
+};
+
+function buildPhases() {
+  const s = S.settings;
+  T.phases = T.mode === 'free'
+    ? [{ key: 'free', label: '自由描き', min: s.warmup_min + s.drill_min + s.free_min }]
+    : [
+      { key: 'warmup', label: 'ウォームアップ', min: s.warmup_min },
+      { key: 'drill', label: 'Drawabox課題', min: s.drill_min },
+      { key: 'free', label: '自由描き', min: s.free_min },
+    ];
+}
+/** このセッションで描いた時間（ミリ秒） */
+function sessionElapsed() {
+  return T.runMs + (T.running ? Math.max(0, Date.now() - T.runSince) : 0);
+}
+/** タイマーを止める（描いた時間を足し込んでから） */
+function stopRunning() {
+  if (T.running) {
+    T.runMs += Math.max(0, Date.now() - T.runSince);
+    T.running = false;
+  }
+  flushDrawTime();
+}
+/** 描いた時間を、セッションを始めた日の記録に足す（秒単位） */
+function flushDrawTime() {
+  if (!T.dayKey) return;
+  const add = Math.floor((sessionElapsed() - T.flushedMs) / 1000);
+  if (add <= 0) return;
+  const rec = dayRecord(T.dayKey);
+  rec.draw_sec = (rec.draw_sec || 0) + add;
+  T.flushedMs += add * 1000;
+  save();
+}
+const okMs = () => Math.max(1, Number(S.settings.min_minutes) || 2) * 60000;
+
+/** 決めた時間（既定2分）を越えた：今日はOK */
+function creditOk() {
+  T.okDone = true;
+  const rec = dayRecord(T.dayKey || todayKey);
+  const first = !Habit.practiced(rec);
+  rec.ok = true;
+  rec.rest = false; // 描いたので、休み券は使わなかったことにする
+  save();
+  renderStreak();
+  renderOkLine();
+  if (first) {
+    chime('ok');
+    // ミニ表示では、タイマーの下の1行が緑になるのと音だけにする（小さな窓をふさがないように）
+    if (!document.body.classList.contains('mini')) toast(`${S.settings.min_minutes}分たちました。今日はOK！ このまま続けても、ここで終えても大丈夫です。`);
+  }
+}
+
+function resetTimer() {
+  stopRunning();
+  buildPhases();
+  T.idx = 0;
+  T.finished = false;
+  T.dayKey = null;
+  T.remaining = T.phases[0].min * 60000;
+  T.runMs = 0;
+  T.flushedMs = 0;
+  T.okDone = false;
+  renderTimer();
+}
+/** まだ何も始めていない（または終わった）状態か */
+function timerIdle() {
+  if (!T.phases.length) return true;
+  return !T.running && (T.finished || (T.idx === 0 && T.remaining === T.phases[0].min * 60000));
+}
+function startPause() {
+  ensureAudio();
+  if (T.finished) resetTimer();
+  if (T.running) {
+    T.remaining = Math.max(0, T.endsAt - Date.now());
+    stopRunning();
+  } else {
+    // 前の日に一時停止したままのセッションは、そこで終えて、今日の分を新しく始める
+    if (T.dayKey && T.dayKey !== todayKey) resetTimer();
+    T.dayKey ||= todayKey;
+    T.endsAt = Date.now() + T.remaining;
+    T.runSince = Date.now();
+    T.lastTick = T.runSince;
+    T.running = true;
+  }
+  renderTimer();
+}
+/**
+ * 区切りを終える。
+ * byTime=true … 時間切れ。チェックを付け、設定によっては次の区切りを自動で始める
+ * byTime=false … 「次へ」で飛ばした（チェックは付けない）
+ * lateMs … 時間切れから何ミリ秒遅れて気づいたか。大きいとき（スリープ明けなど）は誰も描いていなかった
+ *          かもしれないので、チェックも自動の次へもせずに止める
+ */
+function finishPhase(byTime, lateMs = 0) {
+  const p = T.phases[T.idx];
+  const wasRunning = T.running;
+  const tooLate = byTime && lateMs > LATE_LIMIT_MS;
+  const credit = byTime && !tooLate;
+  const rec = dayRecord(T.dayKey || todayKey);
+  if (credit) {
+    rec.checks[p.key] = true;
+    save();
+    renderChecklist();
+  }
+  if (T.idx < T.phases.length - 1) {
+    const scheduledEnd = T.endsAt;
+    T.idx++;
+    T.remaining = T.phases[T.idx].min * 60000;
+    if (credit && wasRunning && S.settings.auto_advance) {
+      // 少しの遅れで後ろの区切りがずれないよう、予定の終了時刻から続ける
+      T.endsAt = scheduledEnd + T.remaining;
+    } else {
+      stopRunning();
+    }
+  } else {
+    stopRunning();
+    T.finished = true;
+    T.remaining = 0;
+    if (credit) {
+      rec.sessions = (rec.sessions || 0) + 1;
+      save();
+    }
+  }
+  if (tooLate) {
+    toast('タイマーが止まっている間（スリープなど）に時間が過ぎたので、一時停止しました。描いた分はチェックリストで付けてください。');
+  } else if (byTime) {
+    chime(T.finished ? 'done' : 'next');
+    Backend.attention().catch(() => {});
+  }
+  if (T.finished) doneDay = T.dayKey;
+  renderTimer();
+  renderStreak();
+  if (T.finished) renderStart();
+}
+
+function onDayChange(k) {
+  // 入力中の1行メモが前の日の内容のまま今日に書かれないよう、いったん外す
+  const memo = $('#memo');
+  if (document.activeElement === memo) memo.blur();
+  todayKey = k;
+  doneDay = null;
+  // 動いていないセッション（一時停止中も）は、前の日の分として終える。動いているものは始めた日のまま続ける
+  if (!T.running) {
+    T.mode = defaultMode();
+    $(`input[name="mode"][value="${T.mode}"]`).checked = true;
+    resetTimer();
+  }
+  renderToday();
+}
+
+setInterval(() => {
+  if (T.running) {
+    // 長く止まっていた（スリープなど）なら、その間は描いた時間から外す
+    const now = Date.now();
+    const gap = now - T.lastTick;
+    if (gap > SLEEP_GAP_MS) T.runSince += gap;
+    T.lastTick = now;
+    if (!T.okDone && sessionElapsed() >= okMs()) creditOk();
+    if (sessionElapsed() - T.flushedMs >= 60000) flushDrawTime();
+  }
+  if (T.running && Date.now() >= T.endsAt) finishPhase(true, Date.now() - T.endsAt);
+  else if (T.running) renderTimerTime();
+  // 日付が変わったら「今日」を切り替える
+  const k = dateKey();
+  if (k !== todayKey) onDayChange(k);
+}, 250);
+
+const fmt = (ms) => {
+  const s = Math.ceil(ms / 1000);
+  return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+};
+
+function renderTimerTime() {
+  const ms = T.running ? Math.max(0, T.endsAt - Date.now()) : T.remaining;
+  $('#timer-display').textContent = T.finished ? 'おつかれさま' : fmt(ms);
+  const p = T.phases[T.idx];
+  if (p) {
+    const ratio = 1 - ms / (p.min * 60000);
+    const seg = $$('#phase-bar .seg')[T.idx];
+    if (seg) seg.style.setProperty('--fill', `${Math.min(100, Math.max(0, ratio * 100))}%`);
+  }
+  document.title = T.running ? `${fmt(ms)} ${p.label} - お絵描き練習帳` : 'お絵描き練習帳';
+  renderOkLine();
+}
+
+/** タイマーの下の「あと1:12で今日はOK」／「今日はOK」 */
+function renderOkLine() {
+  const el = $('#ok-line');
+  const end = $('#t-end');
+  if (!T.dayKey) {
+    el.textContent = '';
+    end.hidden = true;
+    return;
+  }
+  const ok = T.okDone || Habit.practiced(S.days[T.dayKey]);
+  el.classList.toggle('done', ok);
+  el.textContent = ok
+    ? '✓ 今日はOK。続けても、ここで終えてもいい'
+    : `あと ${fmt(Math.max(0, okMs() - sessionElapsed()))} で今日はOK`;
+  end.hidden = !ok;
+}
+
+function renderTimer() {
+  const total = T.phases.reduce((a, p) => a + p.min, 0);
+  $('#phase-bar').innerHTML = T.phases.map((p, i) => {
+    const cls = T.finished || i < T.idx ? 'done' : i === T.idx ? 'current' : '';
+    return `<div class="seg ${cls} k-${p.key}" style="flex:${p.min / total} 1 0"><span>${esc(p.label)} ${p.min}分</span></div>`;
+  }).join('');
+  const p = T.phases[T.idx];
+  $('#phase-label').textContent = T.finished ? '今日のセッションは終わりです' : `${T.idx + 1}/${T.phases.length}　${p.label}`;
+  $('#phase-label').className = `phase-label k-${T.finished ? 'done' : p.key}`;
+  $('#phase-hint').textContent = T.finished ? '描いた絵をSAI2から書き出して、1行メモを残しましょう。' : PHASE_HINTS[p.key];
+  $('#t-start').textContent = T.finished ? 'もう一度' : T.running ? '一時停止' : (T.remaining < p.min * 60000 ? '再開' : '開始');
+  $('#t-start').classList.toggle('running', T.running);
+  renderTimerTime();
+  // タイマーが動いている間は、お知らせを出さない（一時停止中は出してよい）
+  if (T.running !== sentRunning) {
+    sentRunning = T.running;
+    Backend.setSessionRunning(T.running).catch(() => {});
+  }
+  const busy = !timerIdle();
+  if (busy !== shownBusy) {
+    shownBusy = busy;
+    renderStart();
+  }
+  document.body.classList.toggle('in-session', busy);
+}
+let sentRunning = null;
+let shownBusy = null;
+
+// ---------- 音 ----------
+let audioCtx = null;
+function ensureAudio() {
+  try { audioCtx ||= new AudioContext(); } catch (_) { /* 音が出せない環境 */ }
+}
+function chime(kind) {
+  if (!S.settings.sound) return;
+  ensureAudio();
+  if (!audioCtx) return;
+  const notes = kind === 'done' ? [660, 880, 1175] : kind === 'ok' ? [523, 659, 784] : [880, 660];
+  notes.forEach((f, i) => {
+    const o = audioCtx.createOscillator();
+    const g = audioCtx.createGain();
+    const t = audioCtx.currentTime + i * 0.22;
+    o.type = 'sine';
+    o.frequency.value = f;
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(0.3, t + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.6);
+    o.connect(g).connect(audioCtx.destination);
+    o.start(t);
+    o.stop(t + 0.65);
+  });
+}
+
+// ---------- 今日 ----------
+// チェックが1つでもある・ジェスチャーを描いた・決めた分数（2分）描いた日は「練習した日」
+const activeDay = (k) => Habit.practiced(S.days[k]);
+const goal = () => Habit.clampGoal(S.settings.weekly_target);
+const thisWeek = () => Habit.week(S.days, Habit.weekStart(todayKey), goal());
+
+/** 見出しの「今週 3/5日・2週連続」 */
+function renderStreak() {
+  const w = thisWeek();
+  const n = Habit.weekStreak(S.days, todayKey, goal());
+  const el = $('#streak');
+  el.textContent = `今週 ${Math.min(w.done + w.rest, 7)}/${w.target}日${w.achieved ? ' 達成' : ''}${n ? `・${n}週連続` : ''}`;
+  el.classList.toggle('ok', w.achieved);
+  el.title = '週の目標は設定で変えられます。休み券の日も1日として数えます。';
+}
+
+// ---------- 始める（2分だけ描く）／今日はOK ----------
+const MOODS = ['しんどい', 'だるい', 'ふつう', 'まあまあ', 'いい'];
+/** 「いつもの画面」（タイマー・課題などのカード）を、始める前から出しておくか */
+let showAll = false;
+
+function moodButtons(action) {
+  return `<div class="moods">${MOODS.map((m, i) => `<button class="mood" data-action="${action}" data-mood="${i + 1}"><b>${i + 1}</b><span>${m}</span></button>`).join('')}</div>`;
+}
+
+function moodSummary() {
+  const m = Habit.moodStats(S.days);
+  if (m.n >= 3) {
+    return `<p class="mood-line">これまで（${m.n}回）の気分：始める前 <b>${m.before.toFixed(1)}</b> → 描いた後 <b>${m.after.toFixed(1)}</b>。${m.better}回は、描いた後の方が良くなっています。</p>`;
+  }
+  return m.n ? `<p class="mood-line muted">始める前と描いた後の気分を、あと${3 - m.n}回記録すると平均が出ます。</p>` : '';
+}
+
+/** 「終える」で終えたセッションの日。日付をまたいだセッションでも、その日のふりかえりを出すため */
+let doneDay = null;
+/** ふりかえり（描いた後の気分・次の1枚）を書き込む日 */
+const reviewKey = () => (doneDay && S.days[doneDay] ? doneDay : todayKey);
+
+function renderStart() {
+  const el = $('#start-card');
+  const inSession = !timerIdle();
+  const key = reviewKey();
+  const rec = dayRecord(key);
+  const done = Habit.practiced(rec);
+  el.hidden = inSession;
+  document.body.classList.toggle('pre-start', !inSession && !done && !showAll);
+  if (inSession) return;
+  // 「次の1枚」を入力している最中は描き直さない（入力が途切れないように）
+  if (document.activeElement && document.activeElement.id === 'next-input' && el.contains(document.activeElement)) return;
+  if (!done) {
+    const next = Habit.latestNext(S.days, todayKey);
+    const canRest = Habit.canUseTicket(S.days, todayKey);
+    const nudge = !S.settings.reminder_on && localStorage.getItem('oekaki-nudge-off') !== '1'
+      ? `<p class="nudge">いつ描くかを決めておくと、続けやすくなります。<button class="link small" data-action="go-reminder">時刻を決める</button><button class="link small muted" data-action="nudge-off">表示しない</button></p>`
+      : '';
+    el.innerHTML = `
+      <div class="start-head"><h2>${S.settings.min_minutes}分だけ描く</h2><span class="muted">${S.settings.min_minutes}分たてば、今日はOK。そのまま続けてもいい</span></div>
+      ${next ? `<p class="start-next">前回決めた最初の1枚：<b>${esc(next.text)}</b></p>` : ''}
+      ${rec.rest ? `<p class="rest-note">今日は休み券を使いました。ゆっくり休んでください。描くなら下から始められます（描いたら券は戻ります）。<button class="link small" data-action="rest-undo">取り消す</button></p>` : ''}
+      <p class="ask">いまの気分は？ <span class="muted">押すと始まります${S.settings.sai2_exe ? '（SAI2も開きます）' : ''}</span></p>
+      ${moodButtons('start')}
+      <div class="start-foot">
+        <button class="link small" data-action="start" data-mood="0">気分は飛ばして始める</button>
+        ${canRest ? `<button class="link small" data-action="rest-use">今日は休む（休み券：今週あと${Habit.ticketsLeft(S.days, todayKey)}枚）</button>` : ''}
+        <span class="sp"></span>
+        <button class="link small" data-action="show-all">${showAll ? 'いつもの画面をたたむ' : 'いつもの画面を見る'}</button>
+      </div>
+      ${moodSummary()}
+      ${nudge}`;
+    return;
+  }
+  const mins = Math.round((rec.draw_sec || 0) / 60);
+  const past = key !== todayKey;
+  const after = rec.mood_after
+    ? `<p class="mood-line">${rec.mood_before ? `気分：始める前 <b>${rec.mood_before}</b> → 描いた後 <b>${rec.mood_after}</b>` : `描いた後の気分：<b>${rec.mood_after}</b>`}　<button class="link small" data-action="mood-after-redo">付け直す</button></p>`
+    : `<p class="ask">描いてみて、いまの気分は？</p>${moodButtons('mood-after')}`;
+  el.innerHTML = `
+    <div class="start-head"><h2>✓ ${past ? `${esc(jpDate(key))}の分はOK` : '今日はOK'}</h2><span class="muted">${mins ? `タイマーで${mins}分描きました` : ''}</span>
+      ${past ? '<button class="link small" data-action="review-close">今日の画面にする</button>' : ''}</div>
+    ${after}
+    <label class="field-label" for="next-input">次に描く最初の1枚（決めておくと、次に始めるのが楽になります）</label>
+    <input id="next-input" type="text" maxlength="100" placeholder="例：箱を3つ／好きなキャラの顔を正面から" value="${esc(rec.next || '')}">
+    <div class="start-foot">
+      <button class="small" data-action="start" data-mood="-1">もう少し描く</button>
+      ${dueLine()}
+    </div>
+    ${rec.mood_after ? moodSummary() : ''}`;
+}
+
+/** 今日記憶で描く絵があれば、そのボタン（終えたあとのカード用） */
+function dueLine() {
+  const due = Study.due(S.studies, todayKey);
+  if (!due.length || !Backend.isTauri) return '';
+  return `<button class="small" data-action="memory-open" data-path="${esc(due[0].path)}">今日の描き直し「${esc(due[0].name)}」を記憶で描く${due.length > 1 ? `（ほか${due.length - 1}枚）` : ''}</button>`;
+}
+
+/**
+ * 始める。mood … 始める前の気分（1〜5）。0＝記録しない、-1＝「もう少し描く」（気分は聞かない）
+ * タイマーを動かし、SAI2 を開き（もう起動していれば前に出す）、設定によってはミニ表示にする。
+ */
+async function startSession(mood) {
+  ensureAudio();
+  doneDay = null;
+  showTab('today');
+  const rec = today();
+  // 始める前の気分：その日まだ描き終えていなければ、いちばん新しい「始める」の気分にする
+  if (mood > 0 && (!rec.mood_before || !Habit.practiced(rec))) {
+    rec.mood_before = mood;
+    save(true);
+  }
+  if (T.finished) resetTimer();
+  if (!T.running) startPause();
+  renderStart();
+  if (Backend.isTauri) {
+    try {
+      const r = await Backend.startDrawing();
+      if (r.notes && r.notes.length) toast(r.notes.join(' '));
+      else if (r.running && !r.focused) toast('SAI2 はもう起動しています');
+    } catch (e) {
+      toast('SAI2 を開けませんでした：' + e);
+    }
+  }
+  if (S.settings.mini_on_start && !document.body.classList.contains('mini')) await toggleMini();
+}
+
+/** 「今日はここまで」：タイマーを止めて、描いた後の気分と次の1枚を聞く */
+async function endToday() {
+  stopRunning();
+  doneDay = T.dayKey;
+  resetTimer();
+  if (document.body.classList.contains('mini')) await toggleMini();
+  showTab('today');
+  $('#start-card').scrollIntoView({ block: 'start' });
+}
+
+/** 休み券を使う。使えなかったら false */
+function useTicket() {
+  if (!Habit.canUseTicket(S.days, todayKey)) return false;
+  today().rest = true;
+  save(true);
+  renderStreak();
+  renderStart();
+  toast('休み券を使いました。今週の目標に1日として数えます。');
+  return true;
+}
+
+function renderWarmup() {
+  const d = today();
+  if (!d.warmup_picks.length) drawWarmup();
+  $('#warmup-picks').innerHTML = d.warmup_picks.map((id) => {
+    const e = EX[id];
+    if (!e) return '';
+    return `<div class="pick"><div class="pick-name">${esc(e.name)}</div><div class="pick-desc">${esc(e.wdesc || e.desc)}</div>
+      <button class="link small" data-url="${esc(e.lesson.url)}">${esc(e.lesson.title)}を開く</button></div>`;
+  }).join('');
+  const n = warmupCandidates().length;
+  $('#warmup-note').textContent = ALL_EX.some((e) => e.warmup && isDone(e.id))
+    ? `候補は${n}種類。レッスンで演習を完了にすると増えます。`
+    : '最初のうちは重ね線とゴースティング線だけでOK。レッスンで演習を完了にすると候補が増えます。';
+}
+
+function renderTask() {
+  const l = currentLesson();
+  const e = currentExercise();
+  if (!l || !e) {
+    $('#today-task').innerHTML = '<p>全レッスン完了！好きな課題を復習するか、自由描きを増やしましょう。</p>';
+    return;
+  }
+  const done = l.exercises.filter((x) => !x.optional && isDone(x.id)).length;
+  const total = l.exercises.filter((x) => !x.optional).length;
+  let body = `<div class="task-lesson">${esc(l.title)}　${esc(l.name)} <span class="muted">（${done}/${total}）</span></div>
+    <div class="task-name">${esc(e.name)}</div>
+    <div class="task-desc">${esc(e.desc)}</div>`;
+  if (e.counter) {
+    body += boxCounterHtml();
+  }
+  body += `<div class="task-buttons">
+      <button class="small" data-url="${esc(l.url)}">公式ページを開く</button>
+      ${e.counter ? '' : `<button class="small primary" data-action="complete-ex" data-id="${esc(e.id)}">この演習を完了にする</button>`}
+    </div>`;
+  $('#today-task').innerHTML = body;
+}
+
+function boxCounterHtml() {
+  const pct = Math.min(100, (S.box_count / 250) * 100);
+  return `<div class="box-counter">
+      <div class="box-num"><b>${S.box_count}</b> / 250個</div>
+      <div class="progress"><div style="width:${pct}%"></div></div>
+      <div class="box-buttons">
+        <button class="small" data-action="box" data-n="-1">−1</button>
+        <button class="small primary" data-action="box" data-n="1">＋1</button>
+        <button class="small" data-action="box" data-n="5">＋5</button>
+      </div>
+    </div>`;
+}
+
+function renderFreePlan() {
+  const plan = FREE_PLAN[new Date().getDay()];
+  let html = `<div class="task-name">${esc(plan.title)}</div><div class="task-desc">${esc(plan.desc)}</div>`;
+  if (plan.title === '分析模写') {
+    html += `<ul class="copy-points">${COPY_POINTS.map((c) => `<li><b>${esc(c.artist)}</b>：${esc(c.points)}</li>`).join('')}</ul>`;
+  }
+  if (Backend.isTauri && plan.tools && plan.tools.length) {
+    html += `<div class="tool-buttons">${plan.tools.map((t) => REF_TOOLS[t]).filter(Boolean)
+      .map((t) => `<button class="small" data-action="ref-open" data-mode="${t.mode}" ${t.guide ? `data-guide="${t.guide}"` : ''}>${esc(t.label)}</button>`).join('')}</div>`;
+  }
+  $('#free-plan').innerHTML = html;
+}
+
+const CHECK_ITEMS = [
+  { key: 'warmup', label: 'ウォームアップを2種類' },
+  { key: 'drill', label: 'Drawaboxの課題（途中で止めてよい）' },
+  { key: 'free', label: '自由描き（模写かオリジナル）' },
+  { key: 'memo', label: '1行メモを書く' },
+];
+function renderChecklist() {
+  const d = today();
+  const s = S.settings;
+  const mins = { warmup: s.warmup_min, drill: s.drill_min, free: s.free_min };
+  $('#checklist').innerHTML = CHECK_ITEMS.map((c) => `
+    <label class="check ${d.checks[c.key] ? 'on' : ''}">
+      <input type="checkbox" data-check="${c.key}" ${d.checks[c.key] ? 'checked' : ''}>
+      <span>${esc(c.label)}${mins[c.key] ? `<span class="muted">　${mins[c.key]}分</span>` : ''}</span>
+    </label>`).join('');
+  if (document.activeElement !== $('#memo')) $('#memo').value = d.memo || '';
+}
+
+// 自由描きのおすすめから開くお手本窓
+const REF_TOOLS = {
+  image: { mode: 'image', label: 'お手本窓で原画を開く' },
+  gesture: { mode: 'gesture', label: 'ジェスチャーを始める' },
+  memory: { mode: 'memory', label: '記憶で描く' },
+  head: { mode: 'guide', guide: 'head', label: '頭の十字線ガイド' },
+  box: { mode: 'guide', guide: 'box', label: '箱のガイド' },
+};
+
+function renderGestureToday() {
+  const n = today().gestures || 0;
+  $('#gesture-today').textContent = n ? `今日のジェスチャー：${n}枚` : '';
+}
+
+function renderToday() {
+  $('#today-date').textContent = jpDate(todayKey);
+  renderGestureToday();
+  renderStreak();
+  renderStart();
+  renderWarmup();
+  renderTask();
+  renderFreePlan();
+  renderPick();
+  renderStudy();
+  renderChecklist();
+}
+
+// ---------- 模写する絵を選ぶ（模写用フォルダから毎日3枚） ----------
+// items … フォルダの画像の一覧（10分は覚えておく。Google ドライブのフォルダは読むのに時間がかかるため）
+// error/errorKey … 候補を作れなかったわけ（同じ日・フォルダ・絵師の間は、もう一度探すを押すまで出し続ける）
+const PK = { dir: null, items: null, at: 0, loading: null, busy: false, error: '', errorKey: '' };
+
+const pickKey = () => `${todayKey}|${S.settings.copy_dir || ''}|${S.settings.copy_group || ''}`;
+
+/** 模写用フォルダの画像の一覧（同時に何度も読まない） */
+function copyItems(fresh) {
+  const dir = S.settings.copy_dir;
+  if (!dir) return Promise.resolve([]);
+  if (!fresh && PK.dir === dir && PK.items && Date.now() - PK.at < 10 * 60 * 1000) return Promise.resolve(PK.items);
+  if (PK.loading && PK.loading.dir === dir) return PK.loading.p;
+  const p = Backend.scan(dir).then((items) => {
+    if (S.settings.copy_dir === dir) {
+      PK.dir = dir;
+      PK.items = items;
+      PK.at = Date.now();
+    }
+    return items;
+  }).finally(() => {
+    if (PK.loading && PK.loading.p === p) PK.loading = null;
+  });
+  PK.loading = { dir, p };
+  return p;
+}
+
+/** 模写用フォルダからの相対パス */
+function copyRel(path) {
+  const dir = (S.settings.copy_dir || '').replace(/[\\/]+$/, '');
+  if (dir && path.toLowerCase().startsWith(dir.toLowerCase()) && /^[\\/]/.test(path.slice(dir.length))) {
+    return path.slice(dir.length).replace(/^[\\/]+/, '');
+  }
+  return Study.fileName(path);
+}
+
+/** 絵師のフォルダ名から、その絵で見るところ */
+function copyPointsFor(group) {
+  const g = String(group || '').replace(/[\s　]/g, '');
+  if (!g) return null;
+  return COPY_POINTS.find((c) => (c.names || [c.artist]).some((n) => g.includes(n))) || null;
+}
+
+/** 今日の候補を作る（reroll … 引き直し） */
+async function makeTodayOffer(reroll) {
+  const dir = S.settings.copy_dir;
+  if (!dir || PK.busy) return;
+  const key = pickKey();
+  PK.busy = true;
+  if (reroll) renderPick();
+  try {
+    const items = await copyItems(reroll);
+    if (pickKey() !== key) return; // その間に日付・フォルダ・絵師が変わった
+    const d = today();
+    let group = S.settings.copy_group || '';
+    if (group && !items.some((it) => Study.groupOf(it.rel) === group)) {
+      // 絵師のフォルダが無くなっていたら、すべてから出す
+      group = '';
+      S.settings.copy_group = '';
+    }
+    const offer = Study.makeOffer(items, S, todayKey, { group, exclude: reroll ? d.copy_offer : [] });
+    if (!offer.length) {
+      PK.error = 'このフォルダには画像（PNG・JPG・WebP など）がありません。';
+      PK.errorKey = pickKey();
+      return;
+    }
+    PK.error = '';
+    d.copy_offer = offer;
+    if (reroll) d.copy_rerolls = (d.copy_rerolls || 0) + 1;
+    if (!offer.includes(d.copy_pick)) d.copy_pick = '';
+    save(true);
+  } catch (e) {
+    PK.error = `フォルダを読めませんでした（${e}）。Google ドライブのフォルダなら、Google ドライブ for デスクトップが起動してログインしているか確かめてください。`;
+    PK.errorKey = pickKey();
+  } finally {
+    PK.busy = false;
+    renderPick();
+  }
+}
+
+/** 絵師の選択肢（フォルダの一覧を読んだ後で出す） */
+function renderPickGroups() {
+  const label = $('.pick-group-label');
+  const sel = $('#pick-group');
+  const dir = S.settings.copy_dir;
+  if (!dir || PK.dir !== dir || !PK.items) {
+    label.hidden = true;
+    if (dir && !PK.loading) copyItems(false).then(renderPickGroups, () => {});
+    return;
+  }
+  const gs = Study.groups(PK.items);
+  label.hidden = gs.length === 0;
+  const cur = S.settings.copy_group || '';
+  sel.innerHTML = `<option value="">すべて（${PK.items.length}枚）</option>` + gs.map((g) =>
+    `<option value="${esc(g.name)}">${esc(g.name)}（${g.count}枚）</option>`).join('');
+  sel.value = gs.some((g) => g.name === cur) ? cur : '';
+}
+
+function renderPick() {
+  const card = $('#pick-card');
+  card.hidden = !Backend.isTauri;
+  if (card.hidden) return;
+  const body = $('#pick-body');
+  if (!S.settings.copy_dir) {
+    $('.pick-group-label').hidden = true;
+    body.innerHTML = `<p class="note">模写したい絵を集めたフォルダを選ぶと、毎日そこから3枚の候補を出します。探さずに、選ぶだけで模写を始められます。Google ドライブ for デスクトップを入れると、Google ドライブのフォルダも選べます。</p>
+      <button class="small primary" data-action="pick-copy-dir">フォルダを選ぶ</button>`;
+    return;
+  }
+  renderPickGroups();
+  const d = today();
+  const offer = Array.isArray(d.copy_offer) ? d.copy_offer : [];
+  if (!offer.length || PK.busy) {
+    if (PK.busy) {
+      body.innerHTML = '<p class="muted">候補を探しています…</p>';
+    } else if (PK.error && PK.errorKey === pickKey()) {
+      body.innerHTML = `<p class="warn">${esc(PK.error)}</p><button class="small" data-action="pick-retry">もう一度探す</button>`;
+    } else {
+      body.innerHTML = '<p class="muted">候補を探しています…</p>';
+      makeTodayOffer(false);
+    }
+    return;
+  }
+  const left = Math.max(0, Study.REROLLS_PER_DAY - (d.copy_rerolls || 0));
+  const picked = offer.includes(d.copy_pick) ? d.copy_pick : '';
+  let html = `<div class="pick-grid">${offer.map((p) => {
+    const group = Study.groupOf(copyRel(p));
+    const meta = [group, Study.copied(S.studies, p) ? '模写したことがある' : ''].filter(Boolean).join('・');
+    return `<button class="pick-tile ${p === picked ? 'picked' : ''}" data-action="pick-copy" data-path="${esc(p)}" title="お手本窓で開く">
+        <img class="pick-thumb" data-thumb="${esc(p)}" alt="">
+        <span class="pick-name">${esc(Study.fileName(p))}</span>
+        <span class="pick-meta">${esc(meta || '　')}</span>
+      </button>`;
+  }).join('')}</div>`;
+  html += `<div class="pick-actions">
+      <button class="small primary" data-action="pick-random" title="3枚から1枚をお手本窓で開く">おまかせ</button>
+      <button class="small" data-action="pick-reroll" ${left ? '' : 'disabled'}>引き直す（今日あと${left}回）</button>
+    </div>`;
+  if (picked) {
+    const pts = copyPointsFor(Study.groupOf(copyRel(picked)));
+    html += `<p class="note">「${esc(Study.fileName(picked))}」を選びました。お手本窓で模写して、描けたら「重ねる」で比べて「ずれを記録」。${pts ? `<br><b>${esc(pts.artist)}</b>の絵で見るところ：${esc(pts.points)}` : ''}</p>`;
+  } else {
+    html += '<p class="note">気になる1枚を押すと、お手本窓で開きます。迷ったら「おまかせ」。</p>';
+  }
+  body.innerHTML = html;
+  loadThumbs(body);
+}
+
+/** 候補の1枚を選んで、お手本窓で開く */
+function pickCopy(path) {
+  const d = today();
+  if (!Array.isArray(d.copy_offer) || !d.copy_offer.includes(path)) return;
+  d.copy_pick = path;
+  save(true);
+  renderPick();
+  openReference({ mode: 'image', image: path });
+}
+
+/** 模写用フォルダを変えたら、今日の候補を作り直す（引き直しの回数はそのまま） */
+function setCopyDir(dir) {
+  S.settings.copy_dir = dir;
+  S.settings.copy_group = '';
+  const d = today();
+  d.copy_offer = [];
+  d.copy_pick = '';
+  PK.items = null;
+  PK.dir = null;
+  PK.error = '';
+  save(true);
+  renderPaths();
+  renderPick();
+}
+
+// ---------- 見る力の練習（記憶で描く・ずれのくせ） ----------
+/** 表示を許可した原画（何度も Rust に頼まないよう覚えておく） */
+const allowedFiles = new Set();
+
+/** 原画の小さな絵を出す（ファイルが無くなっていたら、そう書く） */
+function loadThumbs(root) {
+  for (const img of $$('img[data-thumb]', root)) {
+    const path = img.dataset.thumb;
+    const show = () => { img.src = Backend.fileSrc(path); };
+    if (allowedFiles.has(path)) { show(); continue; }
+    Backend.allowFile(path).then(() => { allowedFiles.add(path); show(); }).catch(() => {
+      const span = document.createElement('span');
+      span.className = 'thumb-missing';
+      span.textContent = 'ファイルが見つかりません';
+      img.replaceWith(span);
+    });
+  }
+}
+
+function lastLine(st) {
+  const parts = [];
+  if (st.last) parts.push(`前回 ${jpDate(st.last).replace(/^\d+年/, '')}`);
+  parts.push(`模写${st.copies || 0}回・記憶${st.memories || 0}回`);
+  return parts.join('　');
+}
+
+function focusHtml() {
+  const f = Study.focus(S.mistakes, todayKey);
+  if (!f) return '';
+  const t = Study.tendencies(S.mistakes, todayKey);
+  const c = t.items[0].count;
+  return `<div class="focus-box"><div><b>今回のねらい：${esc(Study.TAG[f].label)}</b>
+      <span class="muted">（直近30日の記録${t.total}回のうち${c}回）</span></div>
+    <div>${esc(Study.TAG[f].tip)}</div></div>`;
+}
+
+function renderStudy() {
+  const el = $('#study-body');
+  const due = Study.due(S.studies, todayKey);
+  let html = focusHtml();
+  if (due.length) {
+    html += `<div class="due-head">今日の描き直し（記憶で描く）　${due.length}枚</div><div class="due-list">${due.slice(0, 4).map((d) => `
+      <div class="due-item">
+        ${Backend.isTauri ? `<img class="due-thumb" data-thumb="${esc(d.path)}" alt="">` : ''}
+        <div class="due-text"><b>${esc(d.name)}</b><span class="muted">${esc(lastLine(d))}${d.due < todayKey ? `　${esc(Study.whenLabel(d.due, todayKey))}` : ''}</span></div>
+        <button class="small primary" data-action="memory-open" data-path="${esc(d.path)}">記憶で描く</button>
+        <button class="small ghost" data-action="study-pause" data-path="${esc(d.path)}" title="この絵を予定から外す（記録の画面で戻せます）">外す</button>
+      </div>`).join('')}</div>`;
+    if (due.length > 4) html += `<p class="muted small-note">ほか${due.length - 4}枚（記録の画面の「記憶で描く予定」）</p>`;
+  } else {
+    const next = Study.scheduled(S.studies).find((st) => !st.paused && !st.learned && st.due);
+    html += `<p class="note">${next
+      ? `今日描き直す絵はありません。次は「${esc(next.name)}」を${esc(Study.whenLabel(next.due, todayKey))}。`
+      : '模写のあと、お手本窓の「ずれを記録」で原画とのずれを記録すると、翌日からその絵を記憶で描く予定に入ります。'}</p>`;
+  }
+  html += `<p class="note">見て写すだけでなく、少し時間をおいて思い出して描くと、形が自分の手に残りやすくなります。</p>`;
+  el.innerHTML = html;
+  loadThumbs(el);
+}
+
+/** お手本窓で記録した、原画とのずれ（お手本窓から 'study:record' で届く） */
+function onStudyRecord(p) {
+  const kind = p.kind === 'memory' ? 'memory' : 'copy';
+  const path = typeof p.path === 'string' ? p.path : null;
+  const prevDue = path && S.studies[path] ? S.studies[path].due : '';
+  const r = Study.record(S, { date: todayKey, kind, path, tags: p.tags, note: p.note, recall: p.recall });
+  // 模写・記憶で描いたので、自由描きのチェックも付ける（描いた日に数える）
+  today().checks.free = true;
+  save(true);
+  renderChecklist();
+  renderStreak();
+  renderStart();
+  renderPick();
+  renderStudy();
+  if ($('#page-history').classList.contains('active')) renderHistory();
+  let msg = 'ずれを記録しました';
+  if (r.study) {
+    const early = kind === 'memory' && prevDue && todayKey < prevDue && r.study.due === prevDue;
+    msg = r.study.learned
+      ? `記録しました。「${r.study.name}」は30日あけても描けたので、覚えたことにして予定から外します`
+      : early
+        ? `記録しました。予定の日より前なので、次の予定は${Study.whenLabel(r.study.due, todayKey)}のままです`
+        : `記録しました。次にこの絵を記憶で描くのは${Study.whenLabel(r.study.due, todayKey)}です`;
+  }
+  Backend.notifyReference('study:recorded', { message: msg }).catch(() => {});
+  toast(msg);
+}
+
+function setStudyPaused(path, on) {
+  const st = S.studies[path];
+  if (!st) return;
+  st.paused = on;
+  // 戻したときに期日が無ければ（覚えた絵など）、明日から描き直す
+  if (!on && (st.learned || !st.due)) {
+    st.learned = false;
+    st.stage = 0;
+    st.due = Study.addDaysKey(todayKey, 1);
+  }
+  save(true);
+  renderStudy();
+  if ($('#page-history').classList.contains('active')) renderHistory();
+}
+
+// ---------- レッスン一覧 ----------
+function renderLessons() {
+  const cur = currentLesson();
+  $('#lesson-list').innerHTML = CURRICULUM.map((l) => {
+    const done = lessonDone(l);
+    const status = done ? '<span class="pill ok">完了</span>'
+      : l === cur ? '<span class="pill now">いまここ</span>'
+        : lessonStarted(l) ? '<span class="pill">進行中</span>'
+          : l.optional ? '<span class="pill">任意</span>' : '';
+    const exs = l.exercises.map((e) => {
+      if (e.counter) {
+        return `<div class="ex">${boxCounterHtml()}<div class="ex-desc">${esc(e.desc)}</div></div>`;
+      }
+      return `<label class="ex check ${isDone(e.id) ? 'on' : ''}">
+        <input type="checkbox" data-ex="${esc(e.id)}" ${isDone(e.id) ? 'checked' : ''}>
+        <span class="ex-text"><span class="ex-name">${esc(e.name)}</span>
+          ${e.warmup ? '<span class="tag">ウォームアップ候補</span>' : ''}
+          ${e.optional ? '<span class="tag">任意</span>' : ''}
+          <span class="ex-desc">${esc(e.desc)}</span></span>
+      </label>`;
+    }).join('');
+    return `<div class="card lesson ${done ? 'is-done' : ''} ${l === cur ? 'is-current' : ''}">
+      <div class="card-head">
+        <h2>${esc(l.title)}　<span class="lesson-name">${esc(l.name)}</span> ${status}</h2>
+        <button class="small" data-url="${esc(l.url)}">公式ページ</button>
+      </div>
+      <div class="effect"><span class="muted">キャラ絵への効き方：</span>${esc(l.effect)}</div>
+      <div class="ex-list">${exs}</div>
+    </div>`;
+  }).join('');
+}
+
+// ---------- 作品 ----------
+// armedDir … 表示の許可と監視が済んでいるフォルダ（起動時にフォルダが無かった場合などは null）
+const G = { items: [], filter: 'all', compare: [null, null], modalItem: null, armedDir: null };
+
+/** 画像の URL。同じファイル名で書き出し直したときに古い画像が出ないよう、更新日時を付ける */
+const artSrc = (item) => Backend.fileSrc(item.path, item.mtime);
+
+/** フォルダの表示許可と監視を（やり直して）整える。失敗したらエラー文を返す */
+async function armWatch(dir) {
+  try {
+    await Backend.setWatchDir(dir);
+    G.armedDir = dir;
+    return null;
+  } catch (e) {
+    G.armedDir = null;
+    return String(e);
+  }
+}
+
+/** 作品一覧を読み込む。rearm=true（「読み込み直す」）なら監視もやり直す */
+async function loadGallery(rearm = false) {
+  const dir = S.settings.watch_dir;
+  $('#watch-dir').textContent = dir || '未設定';
+  if (!Backend.isTauri) {
+    $('#gallery').innerHTML = '<div class="card empty">作品の一覧はアプリ版（Tauri）で使えます。</div>';
+    return;
+  }
+  if (!dir) {
+    $('#gallery').innerHTML = '<div class="card empty">「フォルダを選ぶ」で、SAI2から画像を書き出しているフォルダを選んでください。</div>';
+    return;
+  }
+  const showError = (msg) => {
+    G.items = [];
+    G.compare = [null, null];
+    $('#gallery-count').textContent = '';
+    $('#gallery').innerHTML = `<div class="card empty">${esc(msg)}<br>外付けドライブなどの場合は、つないでから「読み込み直す」を押してください。</div>`;
+    renderCompare();
+  };
+  if (rearm || G.armedDir !== dir) {
+    const err = await armWatch(dir);
+    if (err) { showError(err); return; }
+  }
+  try {
+    G.items = await Backend.scan(dir);
+    // 消えたファイルを比較から外し、残ったものは最新の情報に差し替える
+    G.compare = G.compare.map((c) => (c && G.items.find((i) => i.rel === c.rel)) || null);
+  } catch (e) {
+    showError(String(e));
+    return;
+  }
+  renderGallery();
+}
+
+const kindOf = (item) => (S.artworks[item.rel] && S.artworks[item.rel].kind) || '';
+const kindLabel = (k) => (ART_KINDS.find((x) => x.id === k) || ART_KINDS[0]).label;
+
+function renderGallery() {
+  const items = G.items.filter((i) => G.filter === 'all' || kindOf(i) === G.filter);
+  $('#gallery-count').textContent = `${items.length}枚`;
+  if (!items.length) {
+    $('#gallery').innerHTML = `<div class="card empty">${G.items.length ? 'この種類の作品はまだありません。' : '画像がまだありません。SAI2からPNGを書き出すと、ここに自動で出てきます。'}</div>`;
+    renderCompare();
+    return;
+  }
+  const groups = new Map();
+  for (const i of items) {
+    if (!groups.has(i.date)) groups.set(i.date, []);
+    groups.get(i.date).push(i);
+  }
+  $('#gallery').innerHTML = [...groups].map(([date, list]) => `
+    <div class="day-group">
+      <h3>${esc(jpDate(date))}<span class="muted">　${list.length}枚</span></h3>
+      <div class="thumbs">${list.map((i) => {
+        const k = kindOf(i);
+        const note = S.artworks[i.rel] && S.artworks[i.rel].note;
+        return `<button class="thumb" data-action="open-art" data-rel="${esc(i.rel)}" title="${esc(i.rel)}">
+          <img loading="lazy" src="${esc(artSrc(i))}" alt="">
+          ${k ? `<span class="badge k-${k}">${esc(kindLabel(k))}</span>` : ''}
+          ${note ? '<span class="has-note">メモ</span>' : ''}
+        </button>`;
+      }).join('')}</div>
+    </div>`).join('');
+  renderCompare();
+}
+
+function renderCompare() {
+  const el = $('#compare');
+  const [a, b] = G.compare;
+  if (!a && !b) { el.hidden = true; return; }
+  el.hidden = false;
+  const side = (i, slot) => i
+    ? `<div class="cmp-side"><div class="cmp-head">${esc(jpDate(i.date))}<span class="muted">　${esc(i.rel)}</span></div>
+        <img src="${esc(artSrc(i))}" alt=""></div>`
+    : `<div class="cmp-side empty">作品を開いて「比べる（${slot ? '右' : '左'}）」を押してください</div>`;
+  let gap = '';
+  if (a && b) {
+    const days = Math.round((parseKey(b.date) - parseKey(a.date)) / 86400000);
+    gap = `<span class="muted">${Math.abs(days)}日の差</span>`;
+  }
+  el.innerHTML = `<div class="card-head"><h2>見比べる ${gap}</h2><button class="small ghost" data-action="clear-compare">閉じる</button></div>
+    <div class="cmp">${side(a, 0)}${side(b, 1)}</div>`;
+}
+
+function compareMonth() {
+  if (G.items.length < 2) { toast('比べるには作品が2枚以上必要です'); return; }
+  const pool = G.items.filter((i) => G.filter === 'all' || kindOf(i) === G.filter);
+  if (pool.length < 2) { toast('この種類の作品が2枚以上必要です'); return; }
+  const latest = pool[0]; // 新しい順に並んでいる
+  const target = addDays(parseKey(latest.date), -30).getTime();
+  const older = pool.filter((i) => i !== latest && i.date < latest.date);
+  if (!older.length) { toast('最新の作品より前の日付の作品がまだありません'); return; }
+  const best = older.reduce((x, y) => (Math.abs(parseKey(y.date) - target) < Math.abs(parseKey(x.date) - target) ? y : x));
+  G.compare = [best, latest];
+  renderCompare();
+  $('#compare').scrollIntoView({ behavior: 'smooth' });
+}
+
+/** ガイド：1か月ごとに最初の絵と見比べる */
+function compareFirst() {
+  const pool = G.items.filter((i) => G.filter === 'all' || kindOf(i) === G.filter);
+  if (pool.length < 2) { toast('比べるには作品が2枚以上必要です'); return; }
+  G.compare = [pool[pool.length - 1], pool[0]]; // 新しい順なので、最後が最初の絵
+  renderCompare();
+  $('#compare').scrollIntoView({ behavior: 'smooth' });
+}
+
+function openArt(rel) {
+  const item = G.items.find((i) => i.rel === rel);
+  if (!item) return;
+  G.modalItem = item;
+  const meta = S.artworks[rel] || { kind: '', note: '' };
+  $('#modal-img').src = artSrc(item);
+  $('#modal-info').innerHTML = `${esc(jpDate(item.date))}${item.date_from_name ? '' : '（更新日時より）'}<br>${esc(item.rel)}`;
+  $('#modal-kind').value = meta.kind || '';
+  $('#modal-note').value = meta.note || '';
+  $('#modal').hidden = false;
+}
+function updateArtMeta() {
+  const item = G.modalItem;
+  if (!item) return;
+  const kind = $('#modal-kind').value;
+  const note = $('#modal-note').value.trim();
+  if (!kind && !note) delete S.artworks[item.rel];
+  else S.artworks[item.rel] = { kind, note };
+  save();
+}
+function closeModal() {
+  $('#modal').hidden = true;
+  G.modalItem = null;
+  renderGallery();
+}
+
+async function pickDir() {
+  if (!Backend.isTauri) { toast('アプリ版（Tauri）で使えます'); return; }
+  const dir = await Backend.pickDir();
+  if (!dir) return;
+  const err = await armWatch(dir);
+  if (err) { toast(err); return; }
+  S.settings.watch_dir = dir;
+  save(true);
+  loadGallery();
+}
+
+// ---------- 記録 ----------
+function renderHistory() {
+  const activeDays = Object.keys(S.days).filter(activeDay);
+  const sessions = Object.values(S.days).reduce((a, d) => a + (d.sessions || 0), 0);
+  const gestures = Object.values(S.days).reduce((a, d) => a + (d.gestures || 0), 0);
+  const w = thisWeek();
+  const sec = Habit.drawSeconds(S.days);
+  const drawn = sec >= 3600 ? `${Math.floor(sec / 3600)}時間${Math.floor((sec % 3600) / 60)}分` : `${Math.floor(sec / 60)}分`;
+  $('#stats').innerHTML = [
+    ['今週', `${Math.min(w.done + w.rest, 7)}/${w.target}日`],
+    ['週の目標の連続', `${Habit.weekStreak(S.days, todayKey, goal())}週`],
+    ['最長', `${Habit.longestWeekStreak(S.days, todayKey, goal())}週`],
+    ['練習した日', `${activeDays.length}日`],
+    ['タイマーで描いた時間', drawn],
+    ['30分セッション', `${sessions}回`],
+    ['250ボックス', `${S.box_count}個`],
+    ['ジェスチャー', `${gestures}枚`],
+  ].map(([k, v]) => `<div class="stat"><div class="stat-v">${v}</div><div class="stat-k">${k}</div></div>`).join('');
+
+  // 16週間ぶんのカレンダー（列＝週（月曜はじまり）、行＝曜日）。目標を達成した週には印を付ける
+  const WEEKS = 16;
+  const first = Habit.firstDay(S.days);
+  const lastMonday = Habit.weekStart(todayKey);
+  let cells = '';
+  for (let i = WEEKS - 1; i >= 0; i--) {
+    const monday = Habit.addDaysKey(lastMonday, -7 * i);
+    const wk = Habit.week(S.days, monday, goal(), first);
+    const counted = first && monday >= Habit.weekStart(first);
+    cells += `<div class="hm-col"><span class="hm-goal ${counted && wk.achieved ? 'on' : ''}" title="${counted ? `${wk.done + wk.rest}/${wk.target}日` : ''}"></span>`;
+    for (const k of wk.keys) {
+      if (k > todayKey) { cells += '<i class="future"></i>'; continue; }
+      const rec = S.days[k];
+      const checks = rec ? Object.values(rec.checks || {}).filter(Boolean).length : 0;
+      const n = Math.max(checks, rec && (rec.gestures || rec.ok) ? 1 : 0);
+      const rest = Habit.rested(rec);
+      const parts = [jpDate(k)];
+      if (checks) parts.push(`チェック${checks}個`);
+      if (rec && rec.draw_sec) parts.push(`タイマー${Math.round(rec.draw_sec / 60)}分`);
+      if (rec && rec.gestures) parts.push(`ジェスチャー${rec.gestures}枚`);
+      if (rest) parts.push('休み券');
+      if (rec && rec.mood_before && rec.mood_after) parts.push(`気分 ${rec.mood_before}→${rec.mood_after}`);
+      const tip = parts.join('　') + (rec && rec.memo ? '\n' + rec.memo : '');
+      cells += `<i class="l${n} ${rest ? 'rest' : ''} ${k === todayKey ? 'today' : ''}" title="${esc(tip)}"></i>`;
+    }
+    cells += '</div>';
+  }
+  const DOW = ['月', '火', '水', '木', '金', '土', '日'];
+  $('#heatmap').innerHTML = `<div class="hm-days"><span class="hm-goal"></span>${DOW.map((d, i) => `<span>${i % 2 ? '' : d}</span>`).join('')}</div>${cells}`;
+  renderMoodChart();
+  renderMistakes();
+  renderStudyList();
+
+  const memos = Object.entries(S.days).filter(([, d]) => d.memo).sort((a, b) => (a[0] < b[0] ? 1 : -1));
+  $('#memo-list').innerHTML = memos.length
+    ? memos.map(([k, d]) => `<div class="memo-row"><span class="muted">${esc(jpDate(k))}</span><span>${esc(d.memo)}</span></div>`).join('')
+    : '<p class="muted">まだメモがありません。「今日」の画面の一番下に書けます。</p>';
+}
+
+/**
+ * 始める前と描いた後の気分（ダンベル型：同じ日の2つの点を線でつなぐ）。
+ * 始める前＝白抜きの丸、描いた後＝塗りの丸。色だけで見分けなくてよいよう形も変える。
+ */
+function renderMoodChart() {
+  const el = $('#mood-chart');
+  const m = Habit.moodStats(S.days, 30);
+  if (!m.n) {
+    el.innerHTML = '<p class="muted">「始める」で気分を押し、終わったあとにもう一度押すと、ここに並びます。始める前に思っていたより、描いた後の方が気分が良いことが多い、というのを自分の記録で確かめるためのものです。</p>';
+    return;
+  }
+  const W = 640, H = 190, L = 66, R = 14, TOP = 12, B = 26;
+  const n = m.recent.length;
+  const PAD = 14; // 端の点と日付が切れないよう、左右に少しあける
+  const step = n > 1 ? Math.min(40, (W - L - R - PAD * 2) / (n - 1)) : 0;
+  const x = (i) => L + PAD + i * step;
+  const y = (v) => TOP + (5 - v) * ((H - TOP - B) / 4);
+  let g = '';
+  for (let v = 1; v <= 5; v++) {
+    g += `<line class="mc-grid" x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/>`;
+    g += `<text class="mc-axis" x="${L - 8}" y="${y(v) + 4}" text-anchor="end">${v} ${MOODS[v - 1]}</text>`;
+  }
+  m.recent.forEach((p, i) => {
+    const cx = x(i);
+    const d = parseKey(p.key);
+    const tip = `${d.getMonth() + 1}月${d.getDate()}日　始める前 ${p.before}（${MOODS[p.before - 1]}）→ 描いた後 ${p.after}（${MOODS[p.after - 1]}）`;
+    g += `<g class="mc-day"><title>${esc(tip)}</title>
+      <rect class="mc-hit" x="${cx - Math.max(step, 16) / 2}" y="${TOP - 8}" width="${Math.max(step, 16)}" height="${H - TOP - B + 16}"/>
+      ${p.before !== p.after ? `<line class="mc-link" x1="${cx}" x2="${cx}" y1="${y(p.before)}" y2="${y(p.after)}"/>` : ''}
+      <circle class="mc-before" cx="${cx}" cy="${y(p.before)}" r="${p.before === p.after ? 8 : 5}"/>
+      <circle class="mc-after" cx="${cx}" cy="${y(p.after)}" r="5"/></g>`;
+  });
+  const label = (i) => { const d = parseKey(m.recent[i].key); return `${d.getMonth() + 1}/${d.getDate()}`; };
+  g += `<text class="mc-axis" x="${x(0)}" y="${H - 6}" text-anchor="middle">${label(0)}</text>`;
+  if (n > 1) g += `<text class="mc-axis" x="${x(n - 1)}" y="${H - 6}" text-anchor="middle">${label(n - 1)}</text>`;
+  el.innerHTML = `
+    <div class="mc-head">
+      <div class="mc-num"><span class="muted">始める前の平均</span><b>${m.before.toFixed(1)}</b></div>
+      <div class="mc-arrow">→</div>
+      <div class="mc-num"><span class="muted">描いた後の平均</span><b>${m.after.toFixed(1)}</b></div>
+      <div class="mc-num"><span class="muted">描いた後の方が良かった日</span><b>${m.better}<small>/${m.n}日</small></b></div>
+    </div>
+    <div class="mc-legend"><span><svg width="14" height="14"><circle class="mc-before" cx="7" cy="7" r="5"/></svg>始める前</span>
+      <span><svg width="14" height="14"><circle class="mc-after" cx="7" cy="7" r="5"/></svg>描いた後</span>
+      <span class="muted">（新しい${n}日。点にマウスを乗せると日付と値）</span></div>
+    <svg class="mood-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="始める前と描いた後の気分。平均 ${m.before.toFixed(1)} から ${m.after.toFixed(1)}">${g}</svg>`;
+}
+
+/** ずれやすいところ（直近30日、多い順の横棒）と、最近の記録 */
+function renderMistakes() {
+  const t = Study.tendencies(S.mistakes, todayKey);
+  const chart = $('#mistake-chart');
+  if (!S.mistakes.length) {
+    chart.innerHTML = '<p class="muted">模写や記憶で描いたあと、お手本窓の「ずれを記録」で原画とのずれを選ぶと、ここに多い順に並びます。いちばん多いものが「今回のねらい」になります。</p>';
+    $('#mistake-list').innerHTML = '';
+    return;
+  }
+  const recent = S.mistakes.filter((m) => m.date >= Study.addDaysKey(todayKey, -29) && m.date <= todayKey);
+  const copies = recent.filter((m) => m.kind !== 'memory').length;
+  const head = `<p class="note">直近30日の記録 ${t.total}回（模写${copies}回・記憶${t.total - copies}回）で、選んだずれの回数</p>`;
+  if (!t.items.length) {
+    chart.innerHTML = head + '<p class="muted">直近30日は、ずれを選んだ記録がありません。</p>';
+  } else {
+    const items = t.items.slice(0, 8);
+    const max = Math.max(...items.map((i) => i.count));
+    chart.innerHTML = head + `<div class="mbar-chart" role="list">${items.map((i) => `
+      <div class="mbar" role="listitem" title="${esc(`${i.label}：${i.count}回（直近30日の記録${t.total}回のうち）\n${Study.TAG[i.id].tip}`)}">
+        <span class="mbar-label">${esc(i.label)}</span>
+        <span class="mbar-track"><span class="mbar-fill" style="width:${(i.count / max) * 100}%"></span></span>
+        <span class="mbar-v">${i.count}回</span>
+      </div>`).join('')}</div>`
+      + (t.items.length > 8 ? `<p class="muted small-note">ほか${t.items.length - 8}種類</p>` : '');
+  }
+  // 最近の記録（新しい順に15件）
+  const rows = S.mistakes.map((m, i) => ({ m, i })).slice(-15).reverse();
+  $('#mistake-list').innerHTML = `<h3>最近の記録</h3>${rows.map(({ m, i }) => {
+    const name = m.study ? (S.studies[m.study] && S.studies[m.study].name) || Study.fileName(m.study) : '（ファイルなし）';
+    const recall = m.kind === 'memory' ? (Study.RECALL.find((r) => r.v === m.recall) || {}).label : '';
+    const tags = (m.tags || []).filter((x) => Study.TAG[x]).map((x) => `<span class="mtag">${esc(Study.TAG[x].label)}</span>`).join('');
+    return `<div class="mrow">
+      <span class="muted mrow-date">${esc(jpDate(m.date).replace(/^\d+年/, ''))}</span>
+      <span class="mkind ${m.kind === 'memory' ? 'mem' : ''}">${m.kind === 'memory' ? '記憶' : '模写'}</span>
+      <span class="mrow-main"><b>${esc(name)}</b>${recall ? `<span class="muted">　${esc(recall)}</span>` : ''}
+        <span class="mtags">${tags || '<span class="muted">ずれの選択なし</span>'}</span>
+        ${m.note ? `<span class="mnote">${esc(m.note)}</span>` : ''}</span>
+      <button class="link small muted" data-action="mistake-del" data-idx="${i}">消す</button>
+    </div>`;
+  }).join('')}`;
+}
+
+/** 記憶で描く予定の一覧 */
+function renderStudyList() {
+  const el = $('#study-list');
+  const list = Study.scheduled(S.studies);
+  if (!list.length) {
+    el.innerHTML = '<p class="muted">まだありません。</p>';
+    return;
+  }
+  el.innerHTML = list.slice(0, 40).map((st) => {
+    const status = st.paused ? '予定から外した'
+      : st.learned ? '覚えた'
+        : st.due ? `次は${Study.whenLabel(st.due, todayKey)}${st.due > todayKey && Study.whenLabel(st.due, todayKey).endsWith('後') ? `（${jpDate(st.due).replace(/^\d+年/, '')}）` : ''}` : '予定なし';
+    const canDraw = Backend.isTauri && !st.paused;
+    return `<div class="srow ${st.paused || st.learned ? 'off' : ''} ${st.due && st.due <= todayKey && !st.paused && !st.learned ? 'due' : ''}">
+      ${Backend.isTauri ? `<img class="due-thumb" data-thumb="${esc(st.path)}" alt="">` : ''}
+      <span class="srow-main"><b>${esc(st.name)}</b><span class="muted">${esc(lastLine(st))}</span></span>
+      <span class="srow-status">${esc(status)}</span>
+      ${canDraw ? `<button class="small" data-action="memory-open" data-path="${esc(st.path)}">記憶で描く</button>` : ''}
+      <button class="small ghost" data-action="${st.paused ? 'study-resume' : 'study-pause'}" data-path="${esc(st.path)}">${st.paused ? '戻す' : '外す'}</button>
+    </div>`;
+  }).join('') + (list.length > 40 ? `<p class="muted small-note">ほか${list.length - 40}枚</p>` : '');
+  loadThumbs(el);
+}
+
+// ---------- 設定 ----------
+function renderSettings() {
+  const s = S.settings;
+  $('#set-warmup').value = s.warmup_min;
+  $('#set-drill').value = s.drill_min;
+  $('#set-free').value = s.free_min;
+  $('#set-auto').checked = s.auto_advance;
+  $('#set-sound').checked = s.sound;
+  $('#set-ontop').checked = s.always_on_top;
+  $('#set-goal').value = Habit.clampGoal(s.weekly_target);
+  $('#set-minmin').value = s.min_minutes;
+  $('#set-rem-on').checked = s.reminder_on;
+  $('#set-rem-time').value = s.reminder_time || '21:00';
+  if (document.activeElement !== $('#set-rem-cue')) $('#set-rem-cue').value = s.reminder_cue || '';
+  $('#set-mini-start').checked = s.mini_on_start;
+  renderPaths();
+  for (const id of ['#set-rem-time', '#set-rem-cue', '#set-autostart']) $(id).disabled = !s.reminder_on;
+  Backend.getAutostart().then((on) => { $('#set-autostart').checked = on; }).catch(() => {});
+  const practice = s.warmup_min + s.drill_min;
+  const warn = $('#ratio-warn');
+  warn.hidden = s.free_min >= practice;
+  warn.textContent = `いまは自由描き${s.free_min}分に対して、練習が${practice}分です。自由描きを減らしすぎないようにしましょう。`;
+}
+
+function renderPaths() {
+  $('#sai2-exe').textContent = S.settings.sai2_exe || '未設定';
+  $('#copy-dir').textContent = S.settings.copy_dir || '未設定';
+  $('#canvas-template').textContent = S.settings.canvas_template || '未設定（SAI2だけ開く）';
+}
+
+function onSettingsChange() {
+  const num = (id, def) => {
+    const v = parseInt($(id).value, 10);
+    return Number.isFinite(v) && v > 0 ? Math.min(v, 240) : def;
+  };
+  const s = S.settings;
+  const before = [s.warmup_min, s.drill_min, s.free_min].join();
+  s.warmup_min = num('#set-warmup', 5);
+  s.drill_min = num('#set-drill', 10);
+  s.free_min = num('#set-free', 15);
+  s.auto_advance = $('#set-auto').checked;
+  s.sound = $('#set-sound').checked;
+  s.weekly_target = Habit.clampGoal($('#set-goal').value);
+  const mm = parseInt($('#set-minmin').value, 10);
+  s.min_minutes = Number.isFinite(mm) ? Math.min(30, Math.max(1, mm)) : 2;
+  s.reminder_time = /^\d{2}:\d{2}$/.test($('#set-rem-time').value) ? $('#set-rem-time').value : (s.reminder_time || '21:00');
+  s.reminder_cue = $('#set-rem-cue').value.trim().slice(0, 60);
+  s.mini_on_start = $('#set-mini-start').checked;
+  const remOn = $('#set-rem-on').checked;
+  if (remOn !== s.reminder_on) {
+    s.reminder_on = remOn;
+    // 自動起動はお知らせのためのもの。お知らせをやめたら自動起動もやめる
+    if (!remOn) Backend.setAutostart(false).catch(() => {});
+  }
+  const ontop = $('#set-ontop').checked;
+  if (ontop !== s.always_on_top) {
+    s.always_on_top = ontop;
+    Backend.setAlwaysOnTop(ontop).catch(() => {});
+  }
+  save();
+  renderSettings();
+  renderStreak();
+  // 時間配分が変わったときだけタイマーを組み直す。途中のセッションは消さない
+  if (before !== [s.warmup_min, s.drill_min, s.free_min].join()) {
+    if (timerIdle()) resetTimer();
+    else toast('時間配分は次のセッションから使われます');
+  }
+  renderChecklist();
+}
+
+// ---------- ミニ表示 ----------
+let windowBeforeMini = null;
+async function toggleMini() {
+  const on = !document.body.classList.contains('mini');
+  if (on) {
+    showTab('today');
+    windowBeforeMini = await Backend.getWindowState().catch(() => null);
+    document.body.classList.add('mini');
+    await Backend.setAlwaysOnTop(true).catch(() => {});
+    await Backend.setSize(300, 200).catch(() => {});
+  } else {
+    document.body.classList.remove('mini');
+    await Backend.setAlwaysOnTop(S.settings.always_on_top).catch(() => {});
+    if (windowBeforeMini) await Backend.restoreWindowState(windowBeforeMini).catch(() => {});
+  }
+}
+
+// ---------- お手本窓 ----------
+async function openReference(req) {
+  try {
+    // 今回のねらい（ずれやすいところ）も一緒に渡す
+    await Backend.openReference({ ...req, focus: Study.focus(S.mistakes, todayKey) });
+  } catch (e) {
+    toast(String(e));
+  }
+}
+
+function applyRefThrough(on) {
+  document.body.classList.toggle('ref-through', on);
+  $('#ref-through-pill').hidden = !on;
+  $('#ref-through-off').hidden = !on;
+}
+
+/** お手本窓のジェスチャーが終わったら、その日の記録に足す */
+function onGestureFinished({ count }) {
+  const n = Math.max(0, Math.min(500, Math.floor(Number(count) || 0)));
+  if (!n) return;
+  const d = today();
+  d.gestures = (d.gestures || 0) + n;
+  save();
+  renderGestureToday();
+  renderStreak();
+  renderStart();
+  if ($('#page-history').classList.contains('active')) renderHistory();
+}
+
+// ---------- タブ ----------
+function showTab(name) {
+  $$('.tab').forEach((b) => b.classList.toggle('active', b.dataset.tab === name));
+  $$('.page').forEach((p) => p.classList.toggle('active', p.id === `page-${name}`));
+  if (name === 'today') renderToday();
+  if (name === 'lessons') renderLessons();
+  if (name === 'gallery') loadGallery();
+  if (name === 'history') renderHistory();
+  if (name === 'settings') renderSettings();
+}
+
+// ---------- 操作 ----------
+document.addEventListener('click', (ev) => {
+  const urlBtn = ev.target.closest('[data-url]');
+  if (urlBtn) {
+    Backend.openUrl(urlBtn.dataset.url).catch((e) => toast('開けませんでした：' + e));
+    return;
+  }
+  const tab = ev.target.closest('.tab');
+  if (tab) { showTab(tab.dataset.tab); return; }
+  if (ev.target.id === 'modal') { closeModal(); return; }
+
+  const btn = ev.target.closest('[data-action]');
+  if (!btn) return;
+  switch (btn.dataset.action) {
+    case 'timer-start': startPause(); break;
+    case 'timer-skip': if (!T.finished) finishPhase(false); break;
+    case 'timer-reset': resetTimer(); break;
+    case 'reroll': drawWarmup(); renderWarmup(); break;
+    case 'complete-ex':
+      setDone(btn.dataset.id, true);
+      save();
+      toast(`「${EX[btn.dataset.id].name}」を完了にしました`);
+      renderToday();
+      break;
+    case 'box':
+      setBoxCount(S.box_count + Number(btn.dataset.n));
+      save();
+      if ($('#page-lessons').classList.contains('active')) renderLessons(); else renderTask();
+      break;
+    case 'pick-dir': pickDir(); break;
+    case 'rescan': loadGallery(true); break;
+    case 'compare-month': compareMonth(); break;
+    case 'compare-first': compareFirst(); break;
+    case 'clear-compare': G.compare = [null, null]; renderCompare(); break;
+    case 'open-art': openArt(btn.dataset.rel); break;
+    case 'set-compare':
+      G.compare[Number(btn.dataset.slot)] = G.modalItem;
+      closeModal();
+      $('#compare').scrollIntoView({ behavior: 'smooth' });
+      break;
+    case 'close-modal': closeModal(); break;
+    case 'test-sound': ensureAudio(); chime('next'); break;
+    case 'mini': toggleMini(); break;
+    case 'ref-open':
+      openReference({ mode: btn.dataset.mode, guide: btn.dataset.guide || null });
+      break;
+    // ---- 見る力の練習 ----
+    case 'memory-open':
+      openReference({ mode: 'memory', image: btn.dataset.path });
+      break;
+    case 'pick-copy': pickCopy(btn.dataset.path); break;
+    case 'pick-random': {
+      const o = today().copy_offer || [];
+      if (o.length) pickCopy(o[Math.floor(Math.random() * o.length)]);
+      break;
+    }
+    case 'pick-reroll': makeTodayOffer(true); break;
+    case 'pick-retry':
+      PK.error = '';
+      PK.items = null;
+      renderPick();
+      break;
+    case 'pick-copy-dir':
+      if (!Backend.isTauri) { toast('アプリ版（Tauri）で使えます'); break; }
+      Backend.pickDir('模写したい絵を集めたフォルダ').then((dir) => { if (dir) setCopyDir(dir); }).catch((e) => toast(String(e)));
+      break;
+    case 'clear-copy-dir': setCopyDir(null); break;
+    case 'study-pause': setStudyPaused(btn.dataset.path, true); break;
+    case 'study-resume': setStudyPaused(btn.dataset.path, false); break;
+    case 'mistake-del':
+      // 押し間違いで消さないよう、2回押して消す
+      if (btn.dataset.armed !== '1') {
+        btn.dataset.armed = '1';
+        btn.textContent = 'もう一度押すと消えます';
+        setTimeout(() => { if (btn.isConnected) { btn.dataset.armed = ''; btn.textContent = '消す'; } }, 3000);
+        break;
+      }
+      S.mistakes.splice(Number(btn.dataset.idx), 1);
+      save(true);
+      renderHistory();
+      renderStudy();
+      break;
+    case 'ref-open-art':
+      if (G.modalItem) openReference({ mode: 'image', image: G.modalItem.path });
+      break;
+    case 'ref-through-off':
+      Backend.setClickThrough(false).catch((e) => toast(String(e)));
+      break;
+    // ---- 続けるための仕組み ----
+    case 'start': startSession(Number(btn.dataset.mood) || 0); break;
+    case 'end-today': endToday(); break;
+    case 'mood-after':
+      dayRecord(reviewKey()).mood_after = Number(btn.dataset.mood);
+      save(true);
+      renderStart();
+      break;
+    case 'mood-after-redo':
+      dayRecord(reviewKey()).mood_after = 0;
+      save();
+      renderStart();
+      break;
+    case 'rest-use':
+      if (!useTicket()) toast(Habit.practiced(today()) ? '今日はもう描いたので、休み券はいりません' : '今週の休み券はもう使いました');
+      break;
+    case 'review-close':
+      doneDay = null;
+      renderStart();
+      break;
+    case 'rest-undo':
+      today().rest = false;
+      save(true);
+      renderStreak();
+      renderStart();
+      break;
+    case 'show-all':
+      showAll = !showAll;
+      renderStart();
+      break;
+    case 'go-reminder':
+      showTab('settings');
+      $('#reminder-card').scrollIntoView({ block: 'start' });
+      break;
+    case 'nudge-off':
+      localStorage.setItem('oekaki-nudge-off', '1');
+      renderStart();
+      break;
+    case 'preview-reminder':
+      writeNow().then(() => Backend.previewReminder()).catch((e) => toast(String(e)));
+      break;
+    case 'pick-sai2':
+      Backend.pickFile('SAI2 の実行ファイル（sai2.exe）', 'SAI2', ['exe']).then((p) => {
+        if (!p) return;
+        S.settings.sai2_exe = p;
+        save(true);
+        renderPaths();
+      }).catch((e) => toast(String(e)));
+      break;
+    case 'detect-sai2':
+      Backend.detectSai2().then((p) => {
+        if (!p) { toast('見つかりませんでした。「選ぶ」で sai2.exe を選んでください'); return; }
+        S.settings.sai2_exe = p;
+        save(true);
+        renderPaths();
+        toast('SAI2 が見つかりました');
+      }).catch((e) => toast(String(e)));
+      break;
+    case 'pick-canvas':
+      Backend.pickFile('練習用キャンバスのひな形', 'SAI2 のキャンバス', ['sai2', 'sai', 'psd']).then((p) => {
+        if (!p) return;
+        if (/(^|[\\/])oekaki_\d{4}-\d{2}-\d{2}\.[^\\/]+$/.test(p)) {
+          toast('日付の付いたキャンバスではなく、白紙のひな形を選んでください');
+          return;
+        }
+        S.settings.canvas_template = p;
+        save(true);
+        renderPaths();
+      }).catch((e) => toast(String(e)));
+      break;
+    case 'clear-canvas':
+      S.settings.canvas_template = null;
+      save(true);
+      renderPaths();
+      break;
+  }
+});
+
+document.addEventListener('change', (ev) => {
+  const t = ev.target;
+  if (t.id === 'pick-group') {
+    // 絵師を変えたら、その絵師のフォルダから候補を出し直す（引き直しの回数には数えない）
+    S.settings.copy_group = t.value;
+    const d = today();
+    d.copy_offer = [];
+    d.copy_pick = '';
+    PK.error = '';
+    save(true);
+    renderPick();
+    return;
+  }
+  if (t.dataset.check) {
+    today().checks[t.dataset.check] = t.checked;
+    save();
+    renderChecklist();
+    renderStreak();
+    renderStart();
+  } else if (t.dataset.ex) {
+    setDone(t.dataset.ex, t.checked);
+    save();
+    renderLessons();
+  } else if (t.name === 'mode') {
+    T.mode = t.value;
+    resetTimer();
+  } else if (t.id === 'kind-filter') {
+    G.filter = t.value;
+    renderGallery();
+  } else if (t.id === 'modal-kind') {
+    updateArtMeta();
+  } else if (t.id === 'memo' || t.id === 'modal-note') {
+    // 入力欄から離れたら、待たずにすぐ保存する
+    save(true);
+  } else if (t.id === 'set-autostart') {
+    Backend.setAutostart(t.checked)
+      .then((on) => { t.checked = on; })
+      .catch((e) => { t.checked = !t.checked; toast(String(e)); });
+  } else if (t.id === 'next-input') {
+    save(true);
+  } else if (t.closest('#page-settings')) {
+    onSettingsChange();
+  }
+});
+
+document.addEventListener('input', (ev) => {
+  if (ev.target.id === 'memo') {
+    const d = today();
+    d.memo = ev.target.value;
+    const has = d.memo.trim().length > 0;
+    if (d.checks.memo !== has) {
+      d.checks.memo = has;
+      renderChecklist();
+      renderStreak();
+      renderStart();
+    }
+    save();
+  } else if (ev.target.id === 'modal-note') {
+    updateArtMeta();
+  } else if (ev.target.id === 'next-input') {
+    dayRecord(reviewKey()).next = ev.target.value.slice(0, 100);
+    save();
+  } else if (ev.target.id === 'set-rem-cue') {
+    // 入力したまま窓を閉じても残るよう、打つたびに覚える
+    S.settings.reminder_cue = ev.target.value.trim().slice(0, 60);
+    save();
+  }
+});
+
+document.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape' && !$('#modal').hidden) closeModal();
+});
+
+// ---------- 起動 ----------
+async function init() {
+  try {
+    S = normalize(await Backend.load());
+  } catch (e) {
+    // 空の記録で元のファイルを上書きしないよう、保存を止めて知らせる
+    S = defaultState();
+    loadFailed = true;
+    const banner = $('#banner');
+    banner.textContent = `記録を読めなかったため、このあいだは保存しません（${e}）。ほかのアプリが記録ファイルを開いていないか確かめて、アプリを起動し直してください。`;
+    banner.hidden = false;
+  }
+  const opts = () => ART_KINDS.map((k) => `<option value="${k.id}">${esc(k.label)}</option>`).join('');
+  $('#kind-filter').innerHTML = '<option value="all">すべて</option>' + opts();
+  $('#modal-kind').innerHTML = opts();
+
+  // 土曜は「全部自由描き」を最初から選んでおく（変えてもよい）
+  T.mode = defaultMode();
+  $(`input[name="mode"][value="${T.mode}"]`).checked = true;
+  resetTimer();
+  renderToday();
+  if (S.settings.always_on_top) Backend.setAlwaysOnTop(true).catch(() => {});
+  // 前回のフォルダの表示許可と監視を始めておく（失敗しても作品画面で再挑戦する）
+  if (S.settings.watch_dir) armWatch(S.settings.watch_dir);
+  Backend.onArtworksChanged(() => {
+    if ($('#page-gallery').classList.contains('active')) loadGallery();
+  }).catch(() => {});
+  // お手本窓
+  Backend.onRefThrough(applyRefThrough).catch(() => {});
+  Backend.onGestureFinished(onGestureFinished).catch(() => {});
+  Backend.onStudyRecord(onStudyRecord).catch(() => {});
+  Backend.getClickThrough().then(applyRefThrough).catch(() => {});
+  Backend.shortcutStatus().then((msg) => {
+    if (!msg) return;
+    $('#shortcut-error').textContent = msg + ' 透過の解除は、この画面の「クリック透過を解除」でもできます。';
+    $('#shortcut-error').hidden = false;
+  }).catch(() => {});
+  // お知らせの小窓から
+  Backend.onHabitStart(({ mood }) => startSession(Number(mood) || 0)).catch(() => {});
+  Backend.onHabitRest(() => {
+    // 休み券があれば使う。無ければ「今日はもうお知らせしない」だけ
+    if (!useTicket()) {
+      today().quiet = true;
+      save(true);
+    }
+  }).catch(() => {});
+  // トレイの「終了」：保存してから終える
+  Backend.onAppQuit(async () => {
+    stopRunning();
+    await writeNow();
+    Backend.quit().catch(() => {});
+  }).catch(() => {});
+  // 窓を閉じるとき、保存待ちの変更を書いてから閉じる。
+  // お知らせをオンにしている間は、閉じずに隠して、タスクトレイで待つ
+  Backend.onCloseRequested(async (ev) => {
+    const toTray = S.settings.reminder_on && !loadFailed && (await Backend.trayOk().catch(() => false));
+    // 窓が見えなくなるので、タイマーは一時停止しておく（描いていない時間を数えないように）
+    if (toTray && T.running) startPause();
+    flushDrawTime();
+    await writeNow();
+    if (toTray) {
+      ev.preventDefault();
+      await Backend.hide().catch(() => {});
+    }
+  }).catch(() => {});
+}
+
+init();

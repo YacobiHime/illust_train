@@ -1,0 +1,397 @@
+//! 練習記録（state.json）の型と読み書き。
+//!
+//! 画面側（JavaScript）がこの構造をまるごと持ち、変更のたびに保存する。
+//! フィールド名は JavaScript 側と同じ snake_case。
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use tauri::{AppHandle, Manager};
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct AppState {
+    pub version: u32,
+    pub settings: Settings,
+    /// 完了した演習の id（curriculum.js の id）
+    pub completed: Vec<String>,
+    /// 250ボックスで描いた箱の数
+    pub box_count: u32,
+    /// "YYYY-MM-DD" → その日の記録
+    pub days: BTreeMap<String, DayRecord>,
+    /// 監視フォルダからの相対パス → 作品の分類とメモ
+    pub artworks: BTreeMap<String, ArtMeta>,
+    /// 模写・記憶で描いた原画のパス → 記憶で描き直す予定
+    pub studies: BTreeMap<String, Study>,
+    /// 原画と比べて見つけたずれの記録（古い順）
+    pub mistakes: Vec<Mistake>,
+}
+
+impl Default for AppState {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            settings: Settings::default(),
+            completed: Vec::new(),
+            box_count: 0,
+            days: BTreeMap::new(),
+            artworks: BTreeMap::new(),
+            studies: BTreeMap::new(),
+            mistakes: Vec::new(),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct Settings {
+    pub watch_dir: Option<String>,
+    pub warmup_min: u32,
+    pub drill_min: u32,
+    pub free_min: u32,
+    pub sound: bool,
+    pub auto_advance: bool,
+    pub always_on_top: bool,
+    /// 週に何日描くか（週の目標）
+    pub weekly_target: u32,
+    /// この分数だけ描いたら「今日はOK」
+    pub min_minutes: u32,
+    /// 決めた時刻にお知らせを出すか
+    pub reminder_on: bool,
+    /// お知らせの時刻（"HH:MM"）
+    pub reminder_time: String,
+    /// いつ・どこで描くか（例：夕食のあと、PCの前に座ったら）
+    pub reminder_cue: String,
+    /// SAI2 の実行ファイル（sai2.exe）
+    pub sai2_exe: Option<String>,
+    /// 練習用キャンバスのひな形（毎日これをコピーして開く）
+    pub canvas_template: Option<String>,
+    /// 「始める」でミニ表示にする
+    pub mini_on_start: bool,
+    /// 模写したい絵を集めたフォルダ（Google ドライブ for デスクトップのフォルダなど）
+    pub copy_dir: Option<String>,
+    /// 模写の候補を出すフォルダ（絵師ごとのフォルダ名）。空ならすべて
+    pub copy_group: String,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            watch_dir: None,
+            warmup_min: 5,
+            drill_min: 10,
+            free_min: 15,
+            sound: true,
+            auto_advance: true,
+            always_on_top: false,
+            weekly_target: 5,
+            min_minutes: 2,
+            reminder_on: false,
+            reminder_time: "21:00".into(),
+            reminder_cue: String::new(),
+            sai2_exe: None,
+            canvas_template: None,
+            mini_on_start: true,
+            copy_dir: None,
+            copy_group: String::new(),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct DayRecord {
+    pub checks: Checks,
+    pub memo: String,
+    pub warmup_picks: Vec<String>,
+    pub sessions: u32,
+    /// ジェスチャードローイングで描いた枚数
+    pub gestures: u32,
+    /// 決めた分数（既定2分）描いて「今日はOK」になった
+    pub ok: bool,
+    /// タイマーを動かして描いた秒数
+    pub draw_sec: u32,
+    /// 休み券を使った日
+    pub rest: bool,
+    /// お知らせの小窓で「今日は休む」を選んだ日（休み券が無いとき）
+    pub quiet: bool,
+    /// 始める前の気分（1〜5、0＝未記録）
+    pub mood_before: u8,
+    /// 描いた後の気分（1〜5、0＝未記録）
+    pub mood_after: u8,
+    /// 次に描く最初の1枚
+    pub next: String,
+    /// その日に出した模写の候補（画像のパス）。開き直しても同じ候補を出す
+    pub copy_offer: Vec<String>,
+    /// その日に候補を引き直した回数
+    pub copy_rerolls: u32,
+    /// 候補から選んだ絵
+    pub copy_pick: String,
+}
+
+impl DayRecord {
+    /// 描いたと数える日（チェック・ジェスチャー・決めた分数のどれか）。main.js の Habit.practiced と同じ
+    pub fn practiced(&self) -> bool {
+        let c = &self.checks;
+        c.warmup || c.drill || c.free || c.memo || self.gestures > 0 || self.ok
+    }
+
+    /// その日はもうお知らせしなくてよい（描いた・休み券・今日は休む）
+    pub fn settled(&self) -> bool {
+        self.practiced() || self.rest || self.quiet
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct Checks {
+    pub warmup: bool,
+    pub drill: bool,
+    pub free: bool,
+    pub memo: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct ArtMeta {
+    pub kind: String,
+    pub note: String,
+}
+
+/// 模写した原画1枚ぶんの、記憶で描き直す予定（間をあけて描き直す。study.js が計算する）
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct Study {
+    /// 表示名（ファイル名）
+    pub name: String,
+    /// 初めて記録した日 "YYYY-MM-DD"
+    pub added: String,
+    /// 間隔の段（0＝翌日、1＝3日後、2＝7日後、3＝14日後、4＝30日後）
+    pub stage: u8,
+    /// 次に記憶で描く日。空なら予定なし（覚えた・外した）
+    pub due: String,
+    /// 最後に描いた日
+    pub last: String,
+    /// 模写した回数・記憶で描いた回数
+    pub copies: u32,
+    pub memories: u32,
+    /// 30日あけても描けた（予定から卒業）
+    pub learned: bool,
+    /// 予定から外した
+    pub paused: bool,
+}
+
+/// 原画と比べて見つけたずれ1回ぶん
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct Mistake {
+    /// "YYYY-MM-DD"
+    pub date: String,
+    /// "copy"（模写）/ "memory"（記憶で描いた）
+    pub kind: String,
+    /// 原画のパス（貼り付けた画像などで分からなければ空）
+    pub study: String,
+    /// ずれの種類（study.js の MISTAKE_TAGS の id）
+    pub tags: Vec<String>,
+    pub note: String,
+    /// 記憶で描いたとき、思い出せた度合い（1〜3、0＝模写）
+    pub recall: u8,
+}
+
+fn data_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("保存先フォルダが分かりません: {e}"))?;
+    fs::create_dir_all(&dir).map_err(|e| format!("保存先フォルダを作れません: {e}"))?;
+    Ok(dir)
+}
+
+/// 中身を解釈する。メモ帳で「BOM付きUTF-8」で保存されたファイルも読めるよう、先頭の BOM は飛ばす。
+/// UTF-8 でない（Shift-JIS で保存し直した等）・JSON として壊れている場合は None。
+fn parse(bytes: &[u8]) -> Option<AppState> {
+    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
+    let text = std::str::from_utf8(bytes).ok()?;
+    serde_json::from_str(text).ok()
+}
+
+/// 記録を読む。
+/// - ファイルが無い → 初期状態
+/// - 壊れている → 別名（state.broken-日時.json）で退避し、直前の控え（state.json.bak）があればそれを使う
+/// - 読み取り自体に失敗（他のアプリが掴んでいる等）→ Err（画面側は保存を止める）
+pub fn load(app: &AppHandle) -> Result<AppState, String> {
+    load_from(&data_dir(app)?)
+}
+
+fn load_from(dir: &Path) -> Result<AppState, String> {
+    let path = dir.join("state.json");
+    let bak = dir.join("state.json.bak");
+    let bytes = match fs::read(&path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // 本体が無くても控えが残っていれば使う（置き換えの途中で止まった場合など）
+            return Ok(fs::read(&bak).ok().and_then(|b| parse(&b)).unwrap_or_default());
+        }
+        Err(e) => return Err(format!("記録を読めません: {e}")),
+    };
+    if let Some(s) = parse(&bytes) {
+        return Ok(s);
+    }
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    let broken = dir.join(format!("state.broken-{stamp}.json"));
+    fs::rename(&path, &broken).map_err(|e| format!("壊れた記録を退避できません: {e}"))?;
+    Ok(fs::read(&bak).ok().and_then(|b| parse(&b)).unwrap_or_default())
+}
+
+/// 保存する。一時ファイルに書いてディスクまで書き出し（sync）てから置き換えるので、
+/// 書き込み中にアプリが落ちたり電源が切れたりしても、古い記録か新しい記録のどちらかが残る。
+/// 置き換える前の記録は state.json.bak として1つ残す。
+pub fn save(app: &AppHandle, data: &AppState) -> Result<(), String> {
+    save_to(&data_dir(app)?, data)
+}
+
+fn save_to(dir: &Path, data: &AppState) -> Result<(), String> {
+    let path = dir.join("state.json");
+    let tmp = dir.join("state.json.tmp");
+    let bak = dir.join("state.json.bak");
+    let text = serde_json::to_vec_pretty(data).map_err(|e| e.to_string())?;
+    {
+        let mut f = fs::File::create(&tmp).map_err(|e| format!("記録を書けません: {e}"))?;
+        f.write_all(&text).map_err(|e| format!("記録を書けません: {e}"))?;
+        f.sync_all().map_err(|e| format!("記録を書けません: {e}"))?;
+    }
+    if path.exists() {
+        // 控えは失敗しても保存自体は続ける
+        let _ = fs::copy(&path, &bak);
+    }
+    fs::rename(&tmp, &path).map_err(|e| format!("記録を置き換えられません: {e}"))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("oekaki-renshu-test-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn missing_file_gives_default() {
+        let d = temp_dir("missing");
+        let s = load_from(&d).unwrap();
+        assert_eq!(s.settings.warmup_min, 5);
+        assert!(s.days.is_empty());
+    }
+
+    #[test]
+    fn save_then_load_roundtrip_and_backup() {
+        let d = temp_dir("roundtrip");
+        let mut s = AppState { box_count: 12, ..Default::default() };
+        save_to(&d, &s).unwrap();
+        s.box_count = 13;
+        save_to(&d, &s).unwrap();
+        assert_eq!(load_from(&d).unwrap().box_count, 13);
+        // 控えには1つ前の記録
+        assert_eq!(parse(&fs::read(d.join("state.json.bak")).unwrap()).unwrap().box_count, 12);
+    }
+
+    #[test]
+    fn bom_is_accepted() {
+        let d = temp_dir("bom");
+        fs::write(d.join("state.json"), b"\xEF\xBB\xBF{\"box_count\": 7}").unwrap();
+        assert_eq!(load_from(&d).unwrap().box_count, 7);
+    }
+
+    #[test]
+    fn non_utf8_is_backed_up_and_bak_is_used() {
+        let d = temp_dir("sjis");
+        let good = AppState { box_count: 40, ..Default::default() };
+        fs::write(d.join("state.json.bak"), serde_json::to_vec(&good).unwrap()).unwrap();
+        // Shift-JIS の「箱」を含む、UTF-8 として不正なファイル
+        fs::write(d.join("state.json"), b"{\"memo\": \"\x94\xa0\"}").unwrap();
+        let s = load_from(&d).unwrap();
+        assert_eq!(s.box_count, 40);
+        let broken: Vec<_> = fs::read_dir(&d)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("state.broken-"))
+            .collect();
+        assert_eq!(broken.len(), 1, "壊れたファイルが退避されていない");
+        assert!(!d.join("state.json").exists());
+    }
+
+    #[test]
+    fn old_records_get_new_fields_with_defaults() {
+        let d = temp_dir("old");
+        fs::write(
+            d.join("state.json"),
+            r#"{"settings": {"warmup_min": 7}, "days": {"2026-12-11": {"checks": {"warmup": true}, "memo": "x"}}}"#,
+        )
+        .unwrap();
+        let s = load_from(&d).unwrap();
+        assert_eq!(s.settings.warmup_min, 7);
+        assert_eq!(s.settings.weekly_target, 5);
+        assert_eq!(s.settings.min_minutes, 2);
+        assert_eq!(s.settings.reminder_time, "21:00");
+        assert!(s.settings.mini_on_start);
+        assert_eq!(s.settings.copy_dir, None);
+        let day = &s.days["2026-12-11"];
+        assert!(day.practiced() && day.settled());
+        assert_eq!(day.mood_before, 0);
+        assert!(day.copy_offer.is_empty() && day.copy_rerolls == 0 && day.copy_pick.is_empty());
+    }
+
+    #[test]
+    fn settled_days() {
+        let mut d = DayRecord::default();
+        assert!(!d.practiced() && !d.settled());
+        d.rest = true;
+        assert!(!d.practiced() && d.settled());
+        let d = DayRecord { ok: true, ..Default::default() };
+        assert!(d.practiced());
+        let d = DayRecord { quiet: true, ..Default::default() };
+        assert!(d.settled() && !d.practiced());
+        let d = DayRecord { gestures: 3, ..Default::default() };
+        assert!(d.practiced());
+    }
+
+    #[test]
+    fn studies_and_mistakes_roundtrip_and_default() {
+        let d = temp_dir("studies");
+        // 古い記録には無い → 空で読める
+        fs::write(d.join("state.json"), br#"{"box_count": 3}"#).unwrap();
+        let mut s = load_from(&d).unwrap();
+        assert!(s.studies.is_empty() && s.mistakes.is_empty());
+        s.studies.insert(
+            "C:/x/a.png".into(),
+            Study { name: "a.png".into(), stage: 1, due: "2026-12-15".into(), copies: 1, memories: 1, ..Default::default() },
+        );
+        s.mistakes.push(Mistake {
+            date: "2026-12-12".into(),
+            kind: "memory".into(),
+            study: "C:/x/a.png".into(),
+            tags: vec!["eye-high".into()],
+            note: "目が上".into(),
+            recall: 2,
+        });
+        save_to(&d, &s).unwrap();
+        let back = load_from(&d).unwrap();
+        assert_eq!(back.studies["C:/x/a.png"].due, "2026-12-15");
+        assert_eq!(back.mistakes[0].tags, vec!["eye-high".to_string()]);
+        assert_eq!(back.mistakes[0].recall, 2);
+    }
+
+    #[test]
+    fn broken_json_without_bak_gives_default() {
+        let d = temp_dir("broken");
+        fs::write(d.join("state.json"), b"{not json").unwrap();
+        let s = load_from(&d).unwrap();
+        assert_eq!(s.box_count, 0);
+    }
+}

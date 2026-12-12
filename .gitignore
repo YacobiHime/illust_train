@@ -1,0 +1,10 @@
+# 依存パッケージ（npm install で入る）
+node_modules/
+# ビルドの出力（Rust・インストーラー）
+src-tauri/target/
+# Tauri がビルドのたびに作り直すファイル
+src-tauri/gen/
+# そのほか
+*.log
+.DS_Store
+Thumbs.db

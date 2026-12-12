@@ -1,0 +1,18 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "メインウィンドウで使う権限",
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    "core:window:allow-set-always-on-top",
+    "core:window:allow-set-size",
+    "core:window:allow-request-user-attention",
+    "core:window:allow-set-position",
+    "core:window:allow-maximize",
+    "core:window:allow-destroy",
+    "core:window:allow-hide",
+    "dialog:default",
+    "opener:default"
+  ]
+}

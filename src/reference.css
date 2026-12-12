@@ -1,0 +1,125 @@
+:root {
+  --ink: #26272b;
+  --muted: #8a8a90;
+  --accent: #2f5f9e;
+  --bar: rgba(43, 45, 51, 0.94);
+  --guide: #e0463a;
+  font-family: "BIZ UDPGothic", "Yu Gothic UI", "Meiryo", system-ui, sans-serif;
+  font-size: 13px;
+  color: #eee;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: #f4f2ed; user-select: none; }
+/* 重ねるときは背景を透明に（下の SAI2 が見える） */
+body.overlay, html:has(body.overlay) { background: transparent; }
+
+/* ---------- 上のバー ---------- */
+#bar { position: absolute; top: 0; left: 0; right: 0; z-index: 5; background: var(--bar); padding: 4px 6px; display: flex; flex-direction: column; gap: 4px; cursor: default; max-height: 60%; overflow-y: auto; overflow-x: hidden; }
+.row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.row.sub { display: none; font-size: 12px; }
+body[data-mode="image"] .row.sub[data-for="image"],
+body[data-mode="gesture"] .row.sub[data-for="gesture"],
+body[data-mode="guide"] .row.sub[data-for="guide"],
+body[data-mode="memory"] .row.sub[data-for="memory"] { display: flex; }
+.spacer { flex: 1; min-width: 12px; align-self: stretch; }
+.modes { display: flex; gap: 2px; }
+button { font: inherit; cursor: pointer; border: 1px solid #4a4d56; background: #3a3d45; color: #eee; border-radius: 6px; padding: 3px 10px; }
+button:hover { background: #474b55; }
+button.mode.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+button.small { padding: 2px 8px; font-size: 12px; }
+button.ghost { background: transparent; }
+button.primary { background: var(--accent); border-color: var(--accent); }
+button:disabled { opacity: .5; cursor: default; }
+button.icon { border: none; background: transparent; font-size: 16px; line-height: 1; padding: 2px 8px; }
+button.icon:hover { background: #b5483b; }
+#through-btn.on { background: #c98a2b; border-color: #c98a2b; color: #fff; }
+label { display: inline-flex; align-items: center; gap: 4px; color: #ddd; white-space: nowrap; }
+select, input[type="color"] { font: inherit; font-size: 12px; background: #3a3d45; color: #eee; border: 1px solid #4a4d56; border-radius: 6px; padding: 1px 4px; }
+input[type="color"] { width: 28px; height: 22px; padding: 0 2px; }
+input[type="range"] { width: 80px; accent-color: var(--accent); }
+.opacity { display: none; }
+body.overlay .opacity { display: inline-flex; }
+.muted { color: var(--muted); }
+.box-only { display: none; gap: 6px; }
+body[data-guide="box"] .box-only { display: inline-flex; flex-wrap: wrap; max-width: 100%; }
+
+/* ---------- 表示部分 ---------- */
+#stage { position: absolute; left: 0; right: 0; bottom: 0; top: var(--bar-h, 64px); overflow: hidden; cursor: grab; }
+#stage.panning { cursor: grabbing; }
+#view { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+#img { display: block; max-width: none; pointer-events: none; }
+#img.gray { filter: grayscale(1); }
+.layer { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; }
+body:not([data-mode="guide"]) #guide-svg { display: none; }
+body[data-mode="guide"] #view, body[data-mode="guide"] #grid-svg, body[data-mode="guide"] #empty { display: none; }
+body[data-mode="guide"] #stage { cursor: default; }
+.empty { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; color: #888; font-size: 14px; line-height: 1.8; pointer-events: none; }
+body.overlay .empty { color: #fff; text-shadow: 0 0 4px #000; }
+body.has-image .empty { display: none; }
+
+/* ジェスチャーの残り時間 */
+.g-timer { position: absolute; right: 10px; bottom: 10px; background: rgba(0, 0, 0, .6); color: #fff; font-size: 22px; font-weight: bold; font-variant-numeric: tabular-nums; padding: 2px 12px; border-radius: 8px; pointer-events: none; }
+.g-timer.soon { background: rgba(181, 72, 59, .85); }
+.g-done { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; background: rgba(244, 242, 237, .95); color: var(--ink); font-size: 16px; gap: 10px; }
+.g-done b { font-size: 28px; }
+
+/* 透過中：バーを隠し、目立たない案内だけ出す */
+.through-hint { display: none; position: absolute; top: 4px; left: 6px; font-size: 11px; color: #fff; background: rgba(201, 138, 43, .75); padding: 1px 8px; border-radius: 4px; pointer-events: none; z-index: 6; }
+body.through .through-hint { display: block; }
+body.through #bar, body.through .grip { display: none; }
+body.through #stage { top: 0; cursor: default; }
+
+/* 右下のつまみで大きさを変える */
+.grip { position: absolute; right: 0; bottom: 0; width: 16px; height: 16px; z-index: 6; cursor: nwse-resize;
+  background: linear-gradient(135deg, transparent 50%, rgba(120, 120, 130, .8) 50%, rgba(120, 120, 130, .8) 60%, transparent 60%, transparent 70%, rgba(120, 120, 130, .8) 70%, rgba(120, 120, 130, .8) 80%, transparent 80%); }
+
+/* 重ねるときは窓の縁が分かるよう細い枠を付ける */
+body.overlay:not(.through) { box-shadow: inset 0 0 0 1px rgba(47, 95, 158, .9); }
+
+.toast { position: absolute; left: 50%; bottom: 14px; transform: translateX(-50%); background: #2b2d33; color: #fff; padding: 6px 14px; border-radius: 8px; font-size: 12px; z-index: 10; max-width: 90%; }
+
+/* ---------- 今回のねらい ---------- */
+.focus-row { font-size: 12px; color: #f0d9a8; }
+.focus-row b { color: #ffd98a; }
+.focus-tip { color: #cfcfd4; white-space: normal; }
+body[data-mode="gesture"] .focus-row, body[data-mode="guide"] .focus-row { display: none; }
+
+/* ---------- 記憶で描く ---------- */
+/* 記憶で描くとき以外は、その案内を出さない */
+body:not([data-mode="memory"]) .m-msg,
+body:not([data-mode="memory"]) .m-tip,
+body:not([data-mode="memory"]) #m-timer { display: none !important; }
+/* 始める前と、描いている間は絵を隠す */
+body[data-mode="memory"][data-mphase="idle"] #view,
+body[data-mode="memory"][data-mphase="draw"] #view,
+body[data-mode="memory"] #empty,
+body[data-mode="memory"] #grid-svg { visibility: hidden; }
+/* 見て覚える間は、重ねる設定でも絵をはっきり見せる */
+html:has(body[data-mode="memory"][data-mphase="look"]),
+body[data-mode="memory"][data-mphase="look"] { background: #f4f2ed !important; }
+.m-msg { position: absolute; left: 50%; top: 18px; transform: translateX(-50%); width: min(92%, 420px); background: rgba(244, 242, 237, .97); color: var(--ink);
+  border: 1px solid #d9d4c8; border-radius: 10px; padding: 12px 16px; font-size: 13.5px; line-height: 1.7; text-align: center; z-index: 4; }
+.m-msg b { font-size: 15px; }
+.m-msg .muted { color: #77777d; font-size: 12px; }
+.m-tip { position: absolute; left: 8px; right: 8px; top: 8px; background: rgba(43, 45, 51, .88); color: #f3f3f3; border-radius: 8px; padding: 5px 10px; font-size: 12.5px; pointer-events: none; z-index: 4; }
+
+/* ---------- ずれの記録 ---------- */
+.rec-panel { position: absolute; left: 6px; right: 6px; bottom: 6px; max-height: calc(100% - 12px); overflow-y: auto; background: rgba(43, 45, 51, .97);
+  color: #eee; border-radius: 10px; padding: 8px 10px 10px; z-index: 7; cursor: default; display: flex; flex-direction: column; gap: 6px; box-shadow: 0 4px 18px rgba(0, 0, 0, .35); }
+.rec-head { display: flex; align-items: center; gap: 6px; }
+.rec-head b { font-size: 14px; }
+.rec-info { font-size: 12px; color: #cfcfd4; }
+.rec-info:empty { display: none; }
+.rec-q { font-size: 12.5px; font-weight: bold; }
+.rec-q .muted { font-weight: normal; }
+.rec-recall { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.rec-recall button.on { background: var(--accent); border-color: #7fa6da; }
+.rec-tags { display: flex; flex-direction: column; gap: 4px; }
+.rec-group { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.rec-group > span { width: 64px; font-size: 11.5px; color: #b9b9c0; flex-shrink: 0; }
+.rec-tags button { font-size: 12px; padding: 2px 8px; }
+.rec-tags button.on { background: #c98a2b; border-color: #e0a54b; color: #fff; }
+#rec-note { font: inherit; font-size: 12.5px; background: #3a3d45; color: #eee; border: 1px solid #4a4d56; border-radius: 6px; padding: 4px 8px; width: 100%; user-select: text; }
+.rec-foot { display: flex; align-items: center; gap: 8px; justify-content: flex-end; }
+.rec-foot .muted { flex: 1; font-size: 12px; }

@@ -1,0 +1,159 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>お手本</title>
+  <link rel="stylesheet" href="reference.css">
+</head>
+<body>
+  <!-- 上のバー（ここをドラッグして窓を動かす） -->
+  <header id="bar" data-tauri-drag-region>
+    <div class="row" data-tauri-drag-region>
+      <div class="modes">
+        <button data-mode="image" class="mode">お手本</button>
+        <button data-mode="memory" class="mode" title="絵を少し見て覚え、隠してから見ないで描く">記憶</button>
+        <button data-mode="gesture" class="mode">ジェスチャー</button>
+        <button data-mode="guide" class="mode">ガイド</button>
+      </div>
+      <div class="spacer" data-tauri-drag-region></div>
+      <label class="toggle" title="背景を透明にして、下のSAI2が見えるようにする"><input type="checkbox" id="overlay"> 重ねる</label>
+      <button id="through-btn" class="small" title="クリックを下のSAI2に通す（Ctrl+Alt+Shift+O で切り替え）">透過</button>
+      <button id="close-btn" class="icon" title="閉じる">×</button>
+    </div>
+
+    <!-- お手本 -->
+    <div class="row sub" data-for="image" data-tauri-drag-region>
+      <button id="open-btn" class="small">画像を開く</button>
+      <label class="toggle"><input type="checkbox" id="flip"> 左右反転</label>
+      <label class="toggle"><input type="checkbox" id="gray"> 白黒</label>
+      <label>方眼
+        <select id="grid">
+          <option value="0">なし</option>
+          <option value="2">2×2</option>
+          <option value="3">3×3</option>
+          <option value="4">4×4</option>
+          <option value="8">8×8</option>
+        </select>
+      </label>
+      <label class="opacity">濃さ <input type="range" id="opacity" min="10" max="100" step="5"> <span id="opacity-v"></span></label>
+      <button id="fit-btn" class="small ghost" title="全体を表示（ダブルクリックでも）">全体</button>
+      <button id="rec-btn" class="small" title="模写を原画と重ねて比べ、ずれたところを記録する（翌日から記憶で描く予定に入ります）">ずれを記録</button>
+      <button id="mem-btn" class="small" title="この絵を、少し見て覚えてから見ないで描く">記憶で描く</button>
+    </div>
+
+    <!-- 記憶で描く -->
+    <div class="row sub" data-for="memory" data-tauri-drag-region>
+      <label>見る <select id="m-look">
+        <option value="30">30秒</option>
+        <option value="60">1分</option>
+        <option value="120">2分</option>
+        <option value="180">3分</option>
+      </select></label>
+      <label>描く <select id="m-draw">
+        <option value="180">3分</option>
+        <option value="300">5分</option>
+        <option value="600">10分</option>
+        <option value="0">時間なし</option>
+      </select></label>
+      <button id="m-start" class="small primary">開始</button>
+      <button id="m-rec" class="small" hidden title="ずれを記録する欄を出す">記録する</button>
+      <button id="m-stop" class="small ghost" hidden>やめる</button>
+      <label class="opacity">濃さ <input type="range" id="m-opacity" min="10" max="100" step="5"></label>
+      <span id="m-status" class="muted"></span>
+    </div>
+
+    <!-- 今回のねらい（メイン窓が、ずれの記録から選んで渡す） -->
+    <div id="focus-row" class="row focus-row" hidden data-tauri-drag-region>
+      <span>今回のねらい：<b id="focus-label"></b></span>
+      <span id="focus-tip" class="focus-tip"></span>
+    </div>
+
+    <!-- ジェスチャー -->
+    <div class="row sub" data-for="gesture" data-tauri-drag-region>
+      <button id="g-dir-btn" class="small">写真のフォルダ</button>
+      <label>1枚 <select id="g-sec">
+        <option value="30">30秒</option>
+        <option value="60">1分</option>
+        <option value="90">1分30秒</option>
+        <option value="120">2分</option>
+        <option value="300">5分</option>
+      </select></label>
+      <label><select id="g-count">
+        <option value="5">5枚</option>
+        <option value="10">10枚</option>
+        <option value="20">20枚</option>
+        <option value="30">30枚</option>
+      </select></label>
+      <button id="g-start" class="small primary">開始</button>
+      <button id="g-prev" class="small ghost" title="前の写真">◀</button>
+      <button id="g-next" class="small ghost" title="次の写真">▶</button>
+      <span id="g-status" class="muted"></span>
+    </div>
+
+    <!-- ガイド -->
+    <div class="row sub" data-for="guide" data-tauri-drag-region>
+      <select id="gd-type">
+        <option value="head">頭（十字線）</option>
+        <option value="box">箱</option>
+      </select>
+      <label>左右 <input type="range" id="gd-yaw" min="-90" max="90" step="1"></label>
+      <label>上下 <input type="range" id="gd-pitch" min="-60" max="60" step="1"></label>
+      <label>傾き <input type="range" id="gd-roll" min="-45" max="45" step="1"></label>
+      <label>パース <input type="range" id="gd-persp" min="0" max="100" step="5"></label>
+      <span class="box-only">
+        <label>幅 <input type="range" id="gd-w" min="30" max="200" step="5"></label>
+        <label>高さ <input type="range" id="gd-h" min="30" max="200" step="5"></label>
+        <label>奥行 <input type="range" id="gd-d" min="30" max="200" step="5"></label>
+      </span>
+      <label class="toggle"><input type="checkbox" id="gd-hidden"> 隠れ線</label>
+      <input type="color" id="gd-color" title="線の色">
+      <button id="gd-reset" class="small ghost">正面に戻す</button>
+    </div>
+  </header>
+
+  <main id="stage">
+    <div id="empty" class="empty">
+      <p>画像をここにドラッグ＆ドロップ、<br>Ctrl+V で貼り付け、または「画像を開く」</p>
+    </div>
+    <div id="view"><img id="img" alt="" draggable="false"></div>
+    <svg id="grid-svg" class="layer"></svg>
+    <svg id="guide-svg" class="layer"></svg>
+    <div id="g-timer" class="g-timer" hidden></div>
+    <div id="g-done" class="g-done" hidden></div>
+    <div id="m-tip" class="m-tip" hidden></div>
+    <div id="m-msg" class="m-msg" hidden></div>
+    <div id="m-timer" class="g-timer" hidden></div>
+
+    <!-- ずれの記録 -->
+    <div id="rec-panel" class="rec-panel" hidden>
+      <div class="rec-head">
+        <b id="rec-title">ずれを記録</b>
+        <span class="spacer"></span>
+        <button id="rec-overlay" class="small" title="背景を透明にして、下のSAI2の絵に原画を重ねる">重ねて比べる</button>
+        <button id="rec-close" class="icon" title="閉じる（記録しない）">×</button>
+      </div>
+      <div id="rec-info" class="rec-info"></div>
+      <div id="rec-recall" class="rec-recall">
+        <span class="rec-q">思い出して描けた？</span>
+        <span id="rec-recall-btns"></span>
+      </div>
+      <div class="rec-q">原画とずれていたところ <span class="muted">（いくつでも。無ければ選ばずに記録）</span></div>
+      <div id="rec-tags" class="rec-tags"></div>
+      <input id="rec-note" type="text" maxlength="200" placeholder="気づいたこと（1行。例：あごが原画より尖っていた）">
+      <div class="rec-foot">
+        <span id="rec-msg" class="muted"></span>
+        <button id="rec-save" class="primary">記録する</button>
+      </div>
+    </div>
+  </main>
+
+  <div id="through-hint" class="through-hint">クリック透過中　Ctrl+Alt+Shift+O で解除</div>
+  <div id="grip" class="grip" title="ドラッグで大きさを変える"></div>
+  <div id="toast" class="toast" hidden></div>
+
+  <script src="guide.js"></script>
+  <script src="study.js"></script>
+  <script src="reference.js"></script>
+</body>
+</html>

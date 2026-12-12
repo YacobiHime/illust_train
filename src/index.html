@@ -1,0 +1,298 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>お絵描き練習帳</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div id="app">
+    <nav id="sidebar">
+      <div class="brand">お絵描き<br>練習帳</div>
+      <button class="tab active" data-tab="today">今日</button>
+      <button class="tab" data-tab="lessons">レッスン</button>
+      <button class="tab" data-tab="gallery">作品</button>
+      <button class="tab" data-tab="history">記録</button>
+      <button class="tab" data-tab="settings">設定</button>
+      <div class="spacer"></div>
+      <button class="ghost small" data-action="mini" title="小さくして常に手前に表示（SAI2の横に置く用）">ミニ表示</button>
+    </nav>
+
+    <main>
+      <div id="banner" class="banner" hidden></div>
+      <!-- 今日 -->
+      <section class="page active" id="page-today">
+        <header class="page-head">
+          <h1>今日の練習</h1>
+          <span id="today-date" class="muted"></span>
+          <span id="streak" class="pill"></span>
+        </header>
+
+        <!-- 始める（今日まだ描いていないとき）／今日はOK（描いた後） -->
+        <div id="start-card" class="card start-card"></div>
+
+        <div class="today-grid">
+          <div class="card timer-card">
+            <div class="mode-switch">
+              <label><input type="radio" name="mode" value="normal" checked> 通常（ウォームアップ・課題・自由描き）</label>
+              <label><input type="radio" name="mode" value="free"> 全部自由描き</label>
+            </div>
+            <div id="phase-bar" class="phase-bar"></div>
+            <div id="phase-label" class="phase-label"></div>
+            <div id="timer-display" class="timer-display">05:00</div>
+            <div id="phase-hint" class="phase-hint"></div>
+            <div id="ok-line" class="ok-line"></div>
+            <div class="timer-buttons">
+              <button id="t-start" class="primary" data-action="timer-start">開始</button>
+              <button id="t-end" class="end-btn" data-action="end-today" title="今日はここまで" hidden><span class="full-only">今日はここまで</span><span class="mini-label">終える</span></button>
+              <button data-action="timer-skip">次へ</button>
+              <button class="ghost" data-action="timer-reset">最初から</button>
+              <button class="ghost mini-only" data-action="mini">戻る</button>
+              <button class="mini-only through-only small" data-action="ref-through-off" title="お手本窓のクリック透過を解除">透過解除</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h2>ウォームアップ</h2>
+              <button class="small" data-action="reroll">引き直す</button>
+            </div>
+            <div id="warmup-picks"></div>
+            <p id="warmup-note" class="note"></p>
+          </div>
+
+          <div class="card">
+            <h2>今日の課題</h2>
+            <div id="today-task"></div>
+            <div class="rules">
+              <div class="rules-title">SAI2で課題を描くときのルール</div>
+              <ul>
+                <li>手ぶれ補正はオフ（ペンの補正を「0」に）</li>
+                <li>取り消し（Ctrl+Z）はしない。ずれた線は残して次の線で直す</li>
+                <li>拡大・回転はしない</li>
+                <li>長い線は肩から。引く前に素振り（ゴースティング）</li>
+              </ul>
+            </div>
+          </div>
+
+          <div class="card">
+            <h2>自由描きのおすすめ</h2>
+            <div id="free-plan"></div>
+          </div>
+
+          <div class="card pick-card" id="pick-card" hidden>
+            <div class="card-head">
+              <h2>模写する絵を選ぶ</h2>
+              <label class="pick-group-label" hidden>絵師 <select id="pick-group"></select></label>
+            </div>
+            <div id="pick-body"></div>
+          </div>
+
+          <div class="card study-card" id="study-card">
+            <h2>見る力の練習（記憶で描く・ずれのくせ）</h2>
+            <div id="study-body"></div>
+          </div>
+
+          <div class="card ref-card">
+            <div class="card-head">
+              <h2>お手本窓</h2>
+              <span id="ref-through-pill" class="pill warn" hidden>クリック透過中</span>
+            </div>
+            <p class="note">SAI2の上に重ねて置ける窓です。資料や原画を見ながら描く・描いた後に半透明で重ねて差を見る、に使います。</p>
+            <div class="ref-buttons">
+              <button class="small" data-action="ref-open" data-mode="image">お手本・模写</button>
+              <button class="small" data-action="ref-open" data-mode="memory">記憶で描く</button>
+              <button class="small" data-action="ref-open" data-mode="gesture">ジェスチャー</button>
+              <button class="small" data-action="ref-open" data-mode="guide" data-guide="head">頭の十字線</button>
+              <button class="small" data-action="ref-open" data-mode="guide" data-guide="box">箱のガイド</button>
+            </div>
+            <button id="ref-through-off" class="small primary" data-action="ref-through-off" hidden>クリック透過を解除</button>
+            <p class="note">「重ねる」→「透過」で、窓の上からでもSAI2に描けます。透過の切り替えは <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>O</kbd>、窓を隠す・出すは <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>H</kbd>。</p>
+            <p class="note">頭・箱のガイドは自由描き用です。Drawaboxの課題では重ねてなぞらず、フリーハンドで描きます。</p>
+            <p id="shortcut-error" class="note warn-text" hidden></p>
+            <p id="gesture-today" class="note"></p>
+          </div>
+
+          <div class="card">
+            <h2>チェックリスト</h2>
+            <div id="checklist"></div>
+            <label class="field-label" for="memo">今日いちばん良かった線、または気づいたこと（1行）</label>
+            <input id="memo" type="text" maxlength="200" placeholder="例：楕円は2周目の方がきれいに回る">
+            <p class="note">疲れている日は、決めた時間（最初は2分）描くだけで「今日はOK」です。チェックが1つでも付いた日、ジェスチャーを描いた日も、描いた日に数えます。</p>
+          </div>
+        </div>
+      </section>
+
+      <!-- レッスン -->
+      <section class="page" id="page-lessons">
+        <header class="page-head">
+          <h1>レッスン</h1>
+          <span class="muted">終えた演習にチェックを入れると、ウォームアップの候補に加わります</span>
+        </header>
+        <div id="lesson-list"></div>
+      </section>
+
+      <!-- 作品 -->
+      <section class="page" id="page-gallery">
+        <header class="page-head">
+          <h1>作品</h1>
+        </header>
+        <div class="card gallery-toolbar">
+          <div class="folder-row">
+            <span class="muted">フォルダ：</span>
+            <span id="watch-dir" class="path">未設定</span>
+            <button class="small" data-action="pick-dir">フォルダを選ぶ</button>
+            <button class="small ghost" data-action="rescan">読み込み直す</button>
+          </div>
+          <div class="filter-row">
+            <label>種類
+              <select id="kind-filter"></select>
+            </label>
+            <button class="small" data-action="compare-month">1か月前と比べる</button>
+            <button class="small" data-action="compare-first">最初の絵と比べる</button>
+            <span id="gallery-count" class="muted"></span>
+          </div>
+          <p class="note">SAI2の作業ファイル（.sai2）は保存したまま、「ファイル」メニューのエクスポート（書き出し）でPNGをこのフォルダに出してください。ファイル名に日付（例：<code>2026-12-11_箱.png</code>）を入れると、その日付で整理されます。日付が無いファイルは更新日時で並びます。紙に描いた課題は、スマホで撮ってJPGで入れても並びます（iPhoneのHEIC形式は表示できないのでJPGで）。</p>
+        </div>
+        <div id="compare" class="card compare" hidden></div>
+        <div id="gallery"></div>
+      </section>
+
+      <!-- 記録 -->
+      <section class="page" id="page-history">
+        <header class="page-head">
+          <h1>記録</h1>
+        </header>
+        <div class="card">
+          <div id="stats" class="stats"></div>
+          <div id="heatmap" class="heatmap"></div>
+          <div class="legend"><span class="muted">少ない</span><i class="l0"></i><i class="l1"></i><i class="l2"></i><i class="l3"></i><i class="l4"></i><span class="muted">多い（チェックの数）</span>
+            <i class="rest"></i><span class="muted">休み券</span><span class="goal-mark"></span><span class="muted">週の目標を達成した週</span></div>
+        </div>
+        <div class="card">
+          <h2>始める前と描いた後の気分</h2>
+          <div id="mood-chart"></div>
+        </div>
+        <div class="card">
+          <h2>ずれやすいところ</h2>
+          <div id="mistake-chart"></div>
+          <div id="mistake-list"></div>
+        </div>
+        <div class="card">
+          <h2>記憶で描く予定</h2>
+          <p class="note">模写した絵を、翌日・3日後・7日後・14日後・30日後と、間をあけて見ないで描きます。描けなかったら翌日からやり直し、30日あけても描けたら「覚えた」になります。</p>
+          <div id="study-list"></div>
+        </div>
+        <div class="card">
+          <h2>1行メモ</h2>
+          <div id="memo-list"></div>
+        </div>
+      </section>
+
+      <!-- 設定 -->
+      <section class="page" id="page-settings">
+        <header class="page-head">
+          <h1>設定</h1>
+        </header>
+        <div class="card settings" id="reminder-card">
+          <h2>いつ・どこで描くか</h2>
+          <p class="note">「いつ・どこで描くか」を先に決めておくと、続けやすくなります。決めた時刻になってもまだ描いていなければ、画面の右下に小さな窓を出します。窓の気分のボタンを押すと、そのまま始まります。</p>
+          <label class="check"><input type="checkbox" id="set-rem-on"> 決めた時刻にお知らせする</label>
+          <div class="row">
+            <label>時刻 <input type="time" id="set-rem-time"></label>
+          </div>
+          <label class="field-label" for="set-rem-cue">きっかけ（○○したら描く）</label>
+          <input type="text" id="set-rem-cue" maxlength="60" placeholder="例：夕食のあと、PCの前に座ったら">
+          <label class="check"><input type="checkbox" id="set-autostart"> PCを起動したら、アプリを裏で立ち上げておく（お知らせのため）</label>
+          <p class="note">お知らせをオンにしている間は、窓を閉じてもアプリは画面右下のタスクトレイで待っています（アイコンをクリックで開く）。完全に終えるときは、トレイのアイコンを右クリックして「終了」を選びます。</p>
+          <button class="small" data-action="preview-reminder">お知らせを試しに出す</button>
+        </div>
+        <div class="card settings">
+          <h2>続け方</h2>
+          <div class="row">
+            <label>週の目標 <input type="number" min="1" max="7" id="set-goal"> 日</label>
+            <label>「今日はOK」までの時間 <input type="number" min="1" max="30" id="set-minmin"> 分</label>
+          </div>
+          <p class="note">毎日の連続ではなく、週に何日描いたかを数えます。休み券は週に1枚。体調が悪い日などに使うと、その日を描いた日として数えます（その日に結局描いたら、券は戻ります）。</p>
+        </div>
+        <div class="card settings">
+          <h2>SAI2</h2>
+          <p class="note">「始める」を押したときに、SAI2も一緒に開きます。もう起動していれば前に出すだけです。</p>
+          <div class="folder-row">
+            <span class="muted">SAI2の場所：</span>
+            <span id="sai2-exe" class="path">未設定</span>
+            <button class="small" data-action="pick-sai2">選ぶ</button>
+            <button class="small ghost" data-action="detect-sai2">自動で探す</button>
+          </div>
+          <div class="folder-row">
+            <span class="muted">練習用キャンバスのひな形：</span>
+            <span id="canvas-template" class="path">未設定（SAI2だけ開く）</span>
+            <button class="small" data-action="pick-canvas">選ぶ</button>
+            <button class="small ghost" data-action="clear-canvas">外す</button>
+          </div>
+          <p class="note">SAI2で白紙のキャンバスを作って保存したファイルを選ぶと、毎日それをコピーした「oekaki_日付.sai2」を同じフォルダに作って開きます（同じ日は同じファイルを開きます）。書き出すPNGの名前にも日付が入るので、作品の画面で日付ごとに並びます。</p>
+          <label class="check"><input type="checkbox" id="set-mini-start"> 始めたら、タイマーをミニ表示にする</label>
+        </div>
+        <div class="card settings">
+          <h2>模写用フォルダ</h2>
+          <div class="folder-row">
+            <span class="muted">フォルダ：</span>
+            <span id="copy-dir" class="path">未設定</span>
+            <button class="small" data-action="pick-copy-dir">選ぶ</button>
+            <button class="small ghost" data-action="clear-copy-dir">外す</button>
+          </div>
+          <p class="note">模写したい絵を集めたフォルダを選ぶと、「今日」の画面に毎日3枚の候補が出ます（まだ模写していない絵を先に出します）。中に絵師ごとのフォルダ（例：「矢野茜」）を作っておくと、絵師で絞れます。</p>
+          <p class="note">Google ドライブの絵を使うときは、Google ドライブ for デスクトップを入れてログインし、エクスプローラーに出るドライブ（例：<code>G:\マイドライブ\模写</code>）のフォルダを選んでください。そのフォルダを右クリックして「オフラインで使用可能」にしておくと、候補の絵がすぐに出ます。</p>
+        </div>
+        <div class="card settings">
+          <h2>時間配分（分）</h2>
+          <div class="row">
+            <label>ウォームアップ <input type="number" min="1" max="120" id="set-warmup"></label>
+            <label>Drawabox課題 <input type="number" min="1" max="120" id="set-drill"></label>
+            <label>自由描き <input type="number" min="1" max="240" id="set-free"></label>
+          </div>
+          <p class="note">50%ルール：自由描きの時間は、ウォームアップと課題を合わせた時間以上にしておくのがおすすめです。</p>
+          <p id="ratio-warn" class="warn" hidden></p>
+          <h2>タイマー</h2>
+          <label class="check"><input type="checkbox" id="set-auto"> 時間が来たら次の区切りを自動で始める</label>
+          <label class="check"><input type="checkbox" id="set-sound"> 区切りで音を鳴らす</label>
+          <button class="small" data-action="test-sound">音を試す</button>
+          <h2>ウィンドウ</h2>
+          <label class="check"><input type="checkbox" id="set-ontop"> 常に手前に表示する</label>
+          <p class="note">「ミニ表示」にすると、タイマーだけの小さな窓になって常に手前に出ます。SAI2の横に置いて使えます。</p>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div id="modal" class="modal" hidden>
+    <div class="modal-body">
+      <div class="modal-image"><img id="modal-img" alt=""></div>
+      <div class="modal-side">
+        <div id="modal-info" class="muted"></div>
+        <label class="field-label">種類
+          <select id="modal-kind"></select>
+        </label>
+        <label class="field-label">メモ
+          <textarea id="modal-note" rows="4" placeholder="例：パースが手前で狂っている"></textarea>
+        </label>
+        <div class="modal-buttons">
+          <button class="small" data-action="set-compare" data-slot="0">比べる（左）</button>
+          <button class="small" data-action="set-compare" data-slot="1">比べる（右）</button>
+          <button class="small" data-action="ref-open-art" title="お手本窓に出して、SAI2の上に重ねて見比べる">お手本窓に出す</button>
+          <button class="primary small" data-action="close-modal">閉じる</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" hidden></div>
+
+  <script src="curriculum.js"></script>
+  <script src="habit.js"></script>
+  <script src="study.js"></script>
+  <script src="backend.js"></script>
+  <script src="main.js"></script>
+</body>
+</html>

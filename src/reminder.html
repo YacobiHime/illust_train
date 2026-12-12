@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <title>お絵描きの時間</title>
+  <link rel="stylesheet" href="reminder.css">
+</head>
+<body>
+  <div class="box">
+    <div class="head">
+      <b id="r-title">描く時間です</b>
+      <button id="r-close" class="x" data-kind="dismiss" title="閉じる（今日はもう出しません）">×</button>
+    </div>
+    <p id="r-preview" class="preview" hidden>試しに出しています。どのボタンを押しても閉じるだけです。</p>
+    <p id="r-cue" class="cue"></p>
+    <p id="r-next" class="next" hidden></p>
+    <p class="ask">いまの気分は？ <span class="muted">押すと始まります</span></p>
+    <div class="moods">
+      <button data-kind="start" data-mood="1"><b>1</b>しんどい</button>
+      <button data-kind="start" data-mood="2"><b>2</b>だるい</button>
+      <button data-kind="start" data-mood="3"><b>3</b>ふつう</button>
+      <button data-kind="start" data-mood="4"><b>4</b>まあまあ</button>
+      <button data-kind="start" data-mood="5"><b>5</b>いい</button>
+    </div>
+    <p id="r-mood" class="muted small" hidden></p>
+    <div class="foot">
+      <button class="link" data-kind="start" data-mood="0">気分は飛ばして始める</button>
+      <span class="sp"></span>
+      <button data-kind="snooze">10分後に</button>
+      <button data-kind="rest">今日は休む</button>
+    </div>
+  </div>
+  <script src="reminder.js"></script>
+</body>
+</html>
