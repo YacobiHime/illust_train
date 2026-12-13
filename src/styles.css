@@ -121,7 +121,6 @@ input[type="number"] { width: 70px; }
 .today-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 14px; }
 .today-grid .card { margin: 0; }
 .timer-card { grid-column: 1 / -1; text-align: center; }
-.mode-switch { display: flex; gap: 18px; justify-content: center; font-size: 13px; color: var(--muted); margin-bottom: 12px; flex-wrap: wrap; }
 .phase-bar { display: flex; gap: 4px; height: 26px; }
 .seg {
   --fill: 0%;
@@ -134,7 +133,7 @@ input[type="number"] { width: 70px; }
   align-items: center;
   justify-content: center;
   color: var(--muted);
-  min-width: 128px;
+  min-width: 0; /* メニューの項目が多いときも窓からはみ出さない（名前は省略される） */
 }
 .seg::before { content: ""; position: absolute; inset: 0; width: 0; background: currentColor; opacity: .18; }
 .seg.current::before { width: var(--fill); }
@@ -148,7 +147,8 @@ input[type="number"] { width: 70px; }
 .phase-label.k-done { color: var(--done); }
 .timer-display { font-size: 64px; font-weight: bold; font-variant-numeric: tabular-nums; letter-spacing: .02em; line-height: 1.2; }
 .phase-hint { color: var(--muted); font-size: 13px; min-height: 1.6em; }
-.timer-buttons { display: flex; gap: 8px; justify-content: center; margin-top: 12px; }
+.timer-buttons { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-top: 12px; }
+.timer-buttons button { white-space: nowrap; }
 .timer-buttons .primary { min-width: 110px; }
 #t-start.running { background: #fff; color: var(--accent); }
 .mini-only { display: none; }
@@ -249,7 +249,6 @@ input[type="number"] { width: 70px; }
 body.mini #sidebar,
 body.mini .page-head,
 body.mini .today-grid > .card:not(.timer-card),
-body.mini .mode-switch,
 body.mini .phase-hint,
 body.mini [data-action="timer-reset"] { display: none; }
 body.mini main { padding: 8px; overflow: hidden; }
@@ -497,3 +496,68 @@ body.mini .toast { bottom: 4px; left: 6px; right: 6px; transform: none; text-ali
 .hd-grid td.hd-none { color: #bbb; background: rgba(0, 0, 0, .03); }
 .hd-weak { margin: 8px 0 0; font-size: 13px; }
 .hd-tips { margin: 4px 0 0; padding-left: 1.2em; font-size: 13px; line-height: 1.6; }
+
+/* ---------- 今日のメニュー ---------- */
+.how { font-size: 12.5px; color: var(--muted); margin: 0 0 10px; }
+.plan-mins { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
+.plan-min { min-width: 64px; padding: 6px 10px; font-size: 13px; }
+.plan-min b { font-size: 20px; margin-right: 1px; }
+.plan-min.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.plan-free { margin-left: 8px; font-size: 13px; }
+.plan-list { list-style: none; margin: 0 0 8px; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.plan-item { display: flex; gap: 10px; align-items: center; border-left: 4px solid var(--line); padding: 4px 8px; background: #fbfaf6; border-radius: 0 8px 8px 0; }
+.plan-item.k-warmup { border-left-color: var(--warmup); }
+.plan-item.k-drill { border-left-color: var(--drill); }
+.plan-item.k-free { border-left-color: var(--free); }
+.plan-thumb { flex: 0 0 auto; width: 112px; height: 70px; padding: 0; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; background: #fffdf8; cursor: zoom-in; }
+.plan-thumb.none { border: 1px dashed var(--line); background: transparent; cursor: default; }
+.plan-thumb .ex-svg { width: 100%; height: 100%; display: block; }
+.plan-thumb:hover { border-color: var(--accent); }
+.plan-text { min-width: 0; }
+.plan-label { font-weight: bold; display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
+.plan-no { display: inline-flex; width: 20px; height: 20px; align-items: center; justify-content: center; border-radius: 50%; background: var(--line); font-size: 12px; flex: 0 0 auto; }
+.plan-min-badge { font-weight: normal; font-size: 12px; color: var(--muted); }
+.plan-desc { font-size: 12.5px; color: #4a4b50; }
+.plan-list.compact .plan-item { padding: 2px 8px; font-size: 13px; }
+.plan-list.compact .plan-item.done { color: var(--done); }
+.plan-list.compact .plan-item.done .plan-no { background: #e3f1e8; color: var(--free); }
+.plan-list.compact .plan-item.current { background: var(--accent-soft); }
+.plan-list.compact .plan-item.current .plan-no { background: var(--accent); color: #fff; }
+.more-label { font-size: 13px; color: var(--muted); }
+
+/* いまやること */
+/* 描いている間：いまやること（左、2段分）・タイマーとチェックリスト（右） */
+.today-grid .now-card { border: 2px solid var(--accent); }
+body.in-session .today-grid { grid-template-columns: minmax(0, 1fr) minmax(260px, 330px); align-items: start; }
+body.in-session .today-grid .now-card { grid-column: 1; grid-row: span 2; }
+body.in-session .today-grid .timer-card { grid-column: 2; }
+@media (max-width: 860px) {
+  body.in-session .today-grid { grid-template-columns: minmax(0, 1fr); }
+  body.in-session .today-grid .now-card, body.in-session .today-grid .timer-card { grid-column: 1; grid-row: auto; }
+}
+.now-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+.now-head h2 { font-size: 19px; margin: 0; }
+.now-step { font-size: 12.5px; color: var(--accent); font-weight: bold; }
+.now-body { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; align-items: start; margin-bottom: 10px; }
+.now-body.no-fig { grid-template-columns: 1fr; }
+.now-fig { padding: 0; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: #fffdf8; cursor: zoom-in; }
+.now-fig .ex-svg { display: block; width: 100%; height: auto; }
+.now-desc { margin: 0 0 8px; }
+.now-notes-title { font-size: 12.5px; font-weight: bold; color: var(--accent); }
+.now-notes { margin: 2px 0 8px; padding-left: 18px; font-size: 13px; }
+.now-rules { font-size: 12px; color: var(--muted); background: #f7f5f0; border-radius: 8px; padding: 6px 10px; margin: 8px 0; }
+.now-buttons { display: flex; flex-wrap: wrap; gap: 6px; }
+
+/* ほかの練習と道具（たたんでおく） */
+.more-tools { grid-column: 1 / -1; }
+.more-tools > summary { cursor: pointer; color: var(--accent); font-size: 13.5px; padding: 6px 2px; }
+.more-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 14px; margin-top: 8px; }
+.more-grid .card { margin: 0; }
+body.mini .more-tools { display: none; }
+
+/* お手本の図 */
+.fig-box { background: var(--paper); border-radius: var(--radius); padding: 14px 18px; width: min(760px, 100%); max-height: 100%; overflow-y: auto; }
+.ex-svg.big { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: 8px; margin-bottom: 8px; }
+.ex-row { display: flex; align-items: flex-start; gap: 8px; border-top: 1px dashed var(--line); }
+.ex-row .ex { border-top: none; flex: 1; }
+.ex-fig-btn { margin-top: 6px; white-space: nowrap; }

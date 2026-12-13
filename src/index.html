@@ -34,11 +34,10 @@
         <div id="start-card" class="card start-card"></div>
 
         <div class="today-grid">
+          <!-- いまやること（メニューの今の項目と、お手本の図） -->
+          <div class="card now-card" id="now-card" hidden></div>
+
           <div class="card timer-card">
-            <div class="mode-switch">
-              <label><input type="radio" name="mode" value="normal" checked> 通常（ウォームアップ・課題・自由描き）</label>
-              <label><input type="radio" name="mode" value="free"> 全部自由描き</label>
-            </div>
             <div id="phase-bar" class="phase-bar"></div>
             <div id="phase-label" class="phase-label"></div>
             <div id="timer-display" class="timer-display">05:00</div>
@@ -55,33 +54,16 @@
           </div>
 
           <div class="card">
-            <div class="card-head">
-              <h2>ウォームアップ</h2>
-              <button class="small" data-action="reroll">引き直す</button>
-            </div>
-            <div id="warmup-picks"></div>
-            <p id="warmup-note" class="note"></p>
+            <h2>チェックリスト</h2>
+            <div id="checklist"></div>
+            <label class="field-label" for="memo">今日いちばん良かった線、または気づいたこと（1行）</label>
+            <input id="memo" type="text" maxlength="200" placeholder="例：楕円は2周目の方がきれいに回る">
+            <p class="note">疲れている日は、決めた時間（最初は2分）描くだけで「今日はOK」です。チェックが1つでも付いた日、ジェスチャーや頭の角度ドリルを描いた日も、描いた日に数えます。</p>
           </div>
 
-          <div class="card">
-            <h2>今日の課題</h2>
-            <div id="today-task"></div>
-            <div class="rules">
-              <div class="rules-title">SAI2で課題を描くときのルール</div>
-              <ul>
-                <li>手ぶれ補正はオフ（ペンの補正を「0」に）</li>
-                <li>取り消し（Ctrl+Z）はしない。ずれた線は残して次の線で直す</li>
-                <li>拡大・回転はしない</li>
-                <li>長い線は肩から。引く前に素振り（ゴースティング）</li>
-              </ul>
-            </div>
-          </div>
-
-          <div class="card">
-            <h2>自由描きのおすすめ</h2>
-            <div id="free-plan"></div>
-          </div>
-
+          <details class="more-tools" id="more-tools">
+            <summary>ほかの練習と道具（模写する絵・記憶で描く・定点観測・お手本窓）</summary>
+            <div class="more-grid">
           <div class="card pick-card" id="pick-card" hidden>
             <div class="card-head">
               <h2>模写する絵を選ぶ</h2>
@@ -118,13 +100,8 @@
             <p id="gesture-today" class="note"></p>
           </div>
 
-          <div class="card">
-            <h2>チェックリスト</h2>
-            <div id="checklist"></div>
-            <label class="field-label" for="memo">今日いちばん良かった線、または気づいたこと（1行）</label>
-            <input id="memo" type="text" maxlength="200" placeholder="例：楕円は2周目の方がきれいに回る">
-            <p class="note">疲れている日は、決めた時間（最初は2分）描くだけで「今日はOK」です。チェックが1つでも付いた日、ジェスチャーを描いた日も、描いた日に数えます。</p>
-          </div>
+            </div>
+          </details>
         </div>
       </section>
 
@@ -325,14 +302,8 @@
           <p class="note">Google ドライブの絵を使うときは、Google ドライブ for デスクトップを入れてログインし、エクスプローラーに出るドライブ（例：<code>G:\マイドライブ\模写</code>）のフォルダを選んでください。そのフォルダを右クリックして「オフラインで使用可能」にしておくと、候補の絵がすぐに出ます。</p>
         </div>
         <div class="card settings">
-          <h2>時間配分（分）</h2>
-          <div class="row">
-            <label>ウォームアップ <input type="number" min="1" max="120" id="set-warmup"></label>
-            <label>Drawabox課題 <input type="number" min="1" max="120" id="set-drill"></label>
-            <label>自由描き <input type="number" min="1" max="240" id="set-free"></label>
-          </div>
-          <p class="note">50%ルール：自由描きの時間は、ウォームアップと課題を合わせた時間以上にしておくのがおすすめです。</p>
-          <p id="ratio-warn" class="warn" hidden></p>
+          <h2>時間配分</h2>
+          <p class="note">「今日」の画面で選んだ時間（2〜60分）から、ウォームアップ・課題・自由描きの時間を自動で決めます。50%ルールにならって、自由描きをおよそ半分にしています（例：30分なら ウォームアップ5分・課題10分・自由描き15分）。</p>
           <h2>タイマー</h2>
           <label class="check"><input type="checkbox" id="set-auto"> 時間が来たら次の区切りを自動で始める</label>
           <label class="check"><input type="checkbox" id="set-sound"> 区切りで音を鳴らす</label>
@@ -343,6 +314,14 @@
         </div>
       </section>
     </main>
+  </div>
+
+  <!-- お手本の図 -->
+  <div id="fig-modal" class="modal" hidden>
+    <div class="fig-box">
+      <div class="card-head"><h2 id="fig-title"></h2><button class="small" data-action="fig-close">閉じる</button></div>
+      <div id="fig-body"></div>
+    </div>
   </div>
 
   <div id="modal" class="modal" hidden>
@@ -376,6 +355,9 @@
   <script src="habit.js"></script>
   <script src="study.js"></script>
   <script src="fixed.js"></script>
+  <script src="guide.js"></script>
+  <script src="plan.js"></script>
+  <script src="examples.js"></script>
   <script src="headdrill.js"></script>
   <script src="backend.js"></script>
   <script src="inkcheck.js"></script>

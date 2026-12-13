@@ -126,7 +126,7 @@ const FREE_PLAN = {
   3: { title: '分析模写', desc: COPY_DESC, tools: ['image', 'memory'] },
   4: { title: '箱と円柱で人体を組む', desc: '胸郭と骨盤を箱、腕と脚をソーセージ型で置き、その上にキャラを着せる。', tools: ['gesture', 'box'] },
   5: { title: '分析模写', desc: COPY_DESC, tools: ['image', 'memory'] },
-  6: { title: '自由に描く日', desc: '余裕があれば30分すべて自由描きにしてもよい（上の「全部自由描き」を選ぶ）。', tools: ['gesture'] },
+  6: { title: '自由に描く日', desc: '余裕があれば、すべて自由描きにしてもよい（始める前に「今日は全部自由描き」にチェック）。', tools: ['gesture'] },
 };
 
 // 分析模写で見るところ（ガイドより）

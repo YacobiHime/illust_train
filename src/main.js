@@ -40,6 +40,7 @@ const defaultState = () => ({
     sai2_exe: null, canvas_template: null, mini_on_start: true,
     copy_dir: null, copy_group: '',
     fixed_seeded: false,
+    plan_min: 30,
   },
   completed: [],
   box_count: 0,
@@ -167,27 +168,44 @@ function drawWarmup() {
 const T = {
   mode: 'normal', phases: [], idx: 0, running: false, endsAt: 0, remaining: 0, finished: false, dayKey: null,
   runMs: 0, runSince: 0, flushedMs: 0, lastTick: 0, okDone: false,
+  // total … 今日描く時間（分。今日の画面で選ぶ）／more … 「もう少し描く」（ウォームアップを入れない）
+  total: 30, more: false,
 };
 /** これより長く時計が止まっていたら（PCのスリープなど）、その間は描いた時間に数えない */
 const SLEEP_GAP_MS = 3 * 60 * 1000;
 /** 時間切れから これ以上遅れて気づいたら（PCのスリープなど）、自動でチェックも次へも進めない */
 const LATE_LIMIT_MS = 60 * 1000;
 const defaultMode = () => (new Date().getDay() === 6 ? 'free' : 'normal'); // 土曜は全部自由描き
-const PHASE_HINTS = {
-  warmup: '終えた演習から2つ、少しずつ。上手さより、迷わず引くことを意識する。',
-  drill: '手ぶれ補正オフ・Ctrl+Z禁止・拡大回転なし。1ページ終わらなくてよい。',
-  free: '好きな絵を描く時間。模写でもオリジナルでもよい。この時間は削らない。',
-};
+/** 今日のメニューを作るための材料（plan.js の build に渡す） */
+function planInput() {
+  const d = today();
+  if (!d.warmup_picks.length) drawWarmup();
+  const l = currentLesson();
+  const e = currentExercise();
+  const free = FREE_PLAN[new Date().getDay()];
+  return {
+    total: T.total,
+    freeOnly: T.mode === 'free',
+    more: T.more,
+    warmups: d.warmup_picks.map((id) => EX[id]).filter(Boolean),
+    task: l && e ? { id: e.id, name: e.name, desc: e.desc, lessonTitle: l.title } : null,
+    free,
+    memoryDue: Backend.isTauri ? Study.due(S.studies, todayKey).length : 0,
+    headDay: free.title === '頭部の立体',
+  };
+}
+
+/** メニューの項目のお手本の図の id（無ければ null） */
+function figFor(item) {
+  if (!item) return null;
+  if (item.exId && Examples.has(item.exId)) return item.exId;
+  if (item.kind === 'headdrill') return 'free:head';
+  if (item.kind === 'free') return Examples.forFree(item.freeTitle);
+  return null;
+}
 
 function buildPhases() {
-  const s = S.settings;
-  T.phases = T.mode === 'free'
-    ? [{ key: 'free', label: '自由描き', min: s.warmup_min + s.drill_min + s.free_min }]
-    : [
-      { key: 'warmup', label: 'ウォームアップ', min: s.warmup_min },
-      { key: 'drill', label: 'Drawabox課題', min: s.drill_min },
-      { key: 'free', label: '自由描き', min: s.free_min },
-    ];
+  T.phases = Plan.build(planInput());
 }
 /** このセッションで描いた時間（ミリ秒） */
 function sessionElapsed() {
@@ -322,7 +340,8 @@ function onDayChange(k) {
   // 動いていないセッション（一時停止中も）は、前の日の分として終える。動いているものは始めた日のまま続ける
   if (!T.running) {
     T.mode = defaultMode();
-    $(`input[name="mode"][value="${T.mode}"]`).checked = true;
+    T.more = false;
+    T.total = Plan.clampMin(S.settings.plan_min);
     resetTimer();
   }
   renderToday();
@@ -384,12 +403,12 @@ function renderTimer() {
   const total = T.phases.reduce((a, p) => a + p.min, 0);
   $('#phase-bar').innerHTML = T.phases.map((p, i) => {
     const cls = T.finished || i < T.idx ? 'done' : i === T.idx ? 'current' : '';
-    return `<div class="seg ${cls} k-${p.key}" style="flex:${p.min / total} 1 0"><span>${esc(p.label)} ${p.min}分</span></div>`;
+    return `<div class="seg ${cls} k-${p.key}" style="flex:${p.min / total} 1 0" title="${esc(p.label)} ${p.min}分"><span>${esc(p.short || p.label)} ${p.min}分</span></div>`;
   }).join('');
   const p = T.phases[T.idx];
   $('#phase-label').textContent = T.finished ? '今日のセッションは終わりです' : `${T.idx + 1}/${T.phases.length}　${p.label}`;
   $('#phase-label').className = `phase-label k-${T.finished ? 'done' : p.key}`;
-  $('#phase-hint').textContent = T.finished ? '描いた絵をSAI2から書き出して、1行メモを残しましょう。' : PHASE_HINTS[p.key];
+  $('#phase-hint').textContent = T.finished ? '描いた絵をSAI2から書き出して、1行メモを残しましょう。' : '';
   $('#t-start').textContent = T.finished ? 'もう一度' : T.running ? '一時停止' : (T.remaining < p.min * 60000 ? '再開' : '開始');
   $('#t-start').classList.toggle('running', T.running);
   renderTimerTime();
@@ -404,6 +423,7 @@ function renderTimer() {
     renderStart();
   }
   document.body.classList.toggle('in-session', busy);
+  renderNow();
 }
 let sentRunning = null;
 let shownBusy = null;
@@ -451,7 +471,7 @@ function renderStreak() {
 
 // ---------- 始める（2分だけ描く）／今日はOK ----------
 const MOODS = ['しんどい', 'だるい', 'ふつう', 'まあまあ', 'いい'];
-/** 「いつもの画面」（タイマー・課題などのカード）を、始める前から出しておくか */
+/** タイマーとほかの道具のカードを、始める前から出しておくか */
 let showAll = false;
 
 function moodButtons(action) {
@@ -489,16 +509,20 @@ function renderStart() {
       ? `<p class="nudge">いつ描くかを決めておくと、続けやすくなります。<button class="link small" data-action="go-reminder">時刻を決める</button><button class="link small muted" data-action="nudge-off">表示しない</button></p>`
       : '';
     el.innerHTML = `
-      <div class="start-head"><h2>${S.settings.min_minutes}分だけ描く</h2><span class="muted">${S.settings.min_minutes}分たてば、今日はOK。そのまま続けてもいい</span></div>
+      <div class="start-head"><h2>今日は何分描く？</h2><span class="muted">選ぶと、その時間に合わせたメニューができます。${S.settings.min_minutes}分たてば今日はOK</span></div>
+      <p class="how">① 時間を選ぶ → ② メニューを確かめる（図を押すと大きく見られます）→ ③ いまの気分を押すと始まります。区切りごとに音が鳴って、次の項目へ進みます。</p>
+      <div class="plan-mins">${Plan.MINUTES.map((m) => `<button class="plan-min ${m === T.total ? 'on' : ''}" data-action="plan-min" data-min="${m}"><b>${m}</b>分</button>`).join('')}
+        <label class="check plan-free"><input type="checkbox" id="plan-free" ${T.mode === 'free' ? 'checked' : ''}> 今日は全部自由描き</label></div>
+      ${planListHtml(T.phases, { preview: true })}
       ${next ? `<p class="start-next">前回決めた最初の1枚：<b>${esc(next.text)}</b></p>` : ''}
       ${rec.rest ? `<p class="rest-note">今日は休み券を使いました。ゆっくり休んでください。描くなら下から始められます（描いたら券は戻ります）。<button class="link small" data-action="rest-undo">取り消す</button></p>` : ''}
-      <p class="ask">いまの気分は？ <span class="muted">押すと始まります${S.settings.sai2_exe ? '（SAI2も開きます）' : ''}</span></p>
+      <p class="ask">いまの気分は？ <span class="muted">押すと${T.total}分のメニューが始まります${S.settings.sai2_exe ? '（SAI2も開きます）' : ''}</span></p>
       ${moodButtons('start')}
       <div class="start-foot">
         <button class="link small" data-action="start" data-mood="0">気分は飛ばして始める</button>
         ${canRest ? `<button class="link small" data-action="rest-use">今日は休む（休み券：今週あと${Habit.ticketsLeft(S.days, todayKey)}枚）</button>` : ''}
         <span class="sp"></span>
-        <button class="link small" data-action="show-all">${showAll ? 'いつもの画面をたたむ' : 'いつもの画面を見る'}</button>
+        <button class="link small" data-action="show-all">${showAll ? 'タイマーとほかの道具をたたむ' : 'タイマーとほかの道具を見る'}</button>
       </div>
       ${moodSummary()}
       ${nudge}
@@ -517,7 +541,7 @@ function renderStart() {
     <label class="field-label" for="next-input">次に描く最初の1枚（決めておくと、次に始めるのが楽になります）</label>
     <input id="next-input" type="text" maxlength="100" placeholder="例：箱を3つ／好きなキャラの顔を正面から" value="${esc(rec.next || '')}">
     <div class="start-foot">
-      <button class="small" data-action="start" data-mood="-1">もう少し描く</button>
+      <span class="more-label">もう少し描く：</span>${[10, 20, 30].map((m) => `<button class="small" data-action="more" data-min="${m}">${m}分</button>`).join('')}
       ${dueLine()}
       ${FixedView.startLine(true)}
     </div>
@@ -581,42 +605,102 @@ function useTicket() {
   return true;
 }
 
-function renderWarmup() {
-  const d = today();
-  if (!d.warmup_picks.length) drawWarmup();
-  $('#warmup-picks').innerHTML = d.warmup_picks.map((id) => {
-    const e = EX[id];
-    if (!e) return '';
-    return `<div class="pick"><div class="pick-name">${esc(e.name)}</div><div class="pick-desc">${esc(e.wdesc || e.desc)}</div>
-      <button class="link small" data-url="${esc(e.lesson.url)}">${esc(e.lesson.title)}を開く</button></div>`;
-  }).join('');
-  const n = warmupCandidates().length;
-  $('#warmup-note').textContent = ALL_EX.some((e) => e.warmup && isDone(e.id))
-    ? `候補は${n}種類。レッスンで演習を完了にすると増えます。`
-    : '最初のうちは重ね線とゴースティング線だけでOK。レッスンで演習を完了にすると候補が増えます。';
+/**
+ * メニューの一覧。preview … 始める前（ウォームアップの引き直しを出す）。
+ * 始めた後は、終えた項目・今の項目に印を付ける
+ */
+function planListHtml(items, { preview = false } = {}) {
+  let firstWarm = true;
+  return `<ol class="plan-list ${preview ? 'preview' : 'compact'}">${items.map((it, i) => {
+    const st = preview ? '' : T.finished || i < T.idx ? 'done' : i === T.idx ? 'current' : '';
+    const fig = figFor(it);
+    const thumb = fig ? `<button class="plan-thumb" data-action="fig-open" data-fig="${esc(fig)}" title="お手本の図を大きく見る">${Examples.svg(fig, 'ex-svg')}</button>` : '<span class="plan-thumb none"></span>';
+    const reroll = preview && it.kind === 'warmup' && firstWarm ? ' <button class="link small" data-action="reroll">ウォームアップを引き直す</button>' : '';
+    if (it.kind === 'warmup') firstWarm = false;
+    return `<li class="plan-item k-${it.key} ${st}">
+      ${preview ? thumb : ''}
+      <div class="plan-text"><div class="plan-label"><span class="plan-no">${st === 'done' ? '✓' : i + 1}</span>${esc(it.label)}<span class="plan-min-badge">${it.min}分</span>${reroll}</div>
+        ${preview ? `<div class="plan-desc">${esc(shortDesc(it.desc))}</div>` : ''}</div>
+    </li>`;
+  }).join('')}</ol>`;
 }
+/** 説明の最初の文だけ（一覧では短く） */
+const shortDesc = (d) => {
+  const i = d.indexOf('。');
+  return i > 0 && i < d.length - 1 ? d.slice(0, i + 1) : d;
+};
 
-function renderTask() {
-  const l = currentLesson();
-  const e = currentExercise();
-  if (!l || !e) {
-    $('#today-task').innerHTML = '<p>全レッスン完了！好きな課題を復習するか、自由描きを増やしましょう。</p>';
+const SAI2_RULES = '手ぶれ補正はオフ・取り消し（Ctrl+Z）はしない・拡大と回転はしない・長い線は肩から、引く前に素振り';
+
+/** いまやること：メニューの今の項目を、お手本の図・見るところ・使う道具と一緒に出す */
+function renderNow() {
+  const el = $('#now-card');
+  const p = !timerIdle() && T.phases[T.idx];
+  el.hidden = !p;
+  if (!p) return;
+  if (el.dataset.key === `${T.idx}:${p.label}` && el.innerHTML) {
+    // 同じ項目なら、一覧の印だけ更新（ボタンを押している途中で描き直さない）
+    el.querySelector('.plan-list').outerHTML = planListHtml(T.phases);
     return;
   }
-  const done = l.exercises.filter((x) => !x.optional && isDone(x.id)).length;
-  const total = l.exercises.filter((x) => !x.optional).length;
-  let body = `<div class="task-lesson">${esc(l.title)}　${esc(l.name)} <span class="muted">（${done}/${total}）</span></div>
-    <div class="task-name">${esc(e.name)}</div>
-    <div class="task-desc">${esc(e.desc)}</div>`;
-  if (e.counter) {
-    body += boxCounterHtml();
+  el.dataset.key = `${T.idx}:${p.label}`;
+  const fig = figFor(p);
+  const ex = p.exId ? EX[p.exId] : null;
+  const btns = [];
+  if (ex) btns.push(`<button class="small" data-url="${esc(ex.lesson.url)}">公式ページ（${esc(ex.lesson.title)}）</button>`);
+  if (fig) btns.push(`<button class="small" data-action="fig-open" data-fig="${esc(fig)}">図を大きく見る</button>`);
+  let extra = '';
+  if (p.kind === 'drawabox' && ex) {
+    if (Check.LINE_EXERCISES.includes(ex.id)) btns.push('<button class="small" data-action="ck-open-today" title="書き出した画像で、楕円・直線のずれを測る">書き出した絵をチェック</button>');
+    if (ex.counter) extra += boxCounterHtml();
+    else btns.push(`<button class="small" data-action="complete-ex" data-id="${esc(ex.id)}" title="課題を1ページ描き終えたら">この演習を完了にする</button>`);
+    if (ex.lesson.id !== 'l0') extra += `<p class="now-rules">SAI2で描くときのルール：${esc(SAI2_RULES)}</p>`;
+  } else if (p.kind === 'review') {
+    btns.push('<button class="small" data-action="go-lessons">レッスンの一覧を開く</button>');
+  } else if (p.kind === 'free') {
+    const plan = FREE_PLAN[new Date().getDay()];
+    if (plan.title === '分析模写') {
+      extra += `<ul class="copy-points">${COPY_POINTS.map((c) => `<li><b>${esc(c.artist)}</b>：${esc(c.points)}</li>`).join('')}</ul>`;
+      if (S.settings.copy_dir) btns.push('<button class="small" data-action="go-pick">模写する絵を選ぶ</button>');
+    }
+    if (Backend.isTauri) {
+      for (const t of plan.tools || []) {
+        const r = REF_TOOLS[t];
+        if (r) btns.push(`<button class="small" data-action="ref-open" data-mode="${r.mode}" ${r.guide ? `data-guide="${r.guide}"` : ''}>${esc(r.label)}</button>`);
+      }
+    }
+  } else if (p.kind === 'memory') {
+    const due = dueLine();
+    if (due) btns.push(due);
+  } else if (p.kind === 'headdrill' && Backend.isTauri) {
+    btns.push('<button class="small primary" data-action="ref-open" data-mode="drill">頭の角度ドリルを開く</button>');
   }
-  body += `<div class="task-buttons">
-      <button class="small" data-url="${esc(l.url)}">公式ページを開く</button>
-      ${Check.LINE_EXERCISES.includes(e.id) ? '<button class="small" data-action="ck-open-today" title="書き出した画像で、楕円・直線のずれを測る">書き出した絵をチェック</button>' : ''}
-      ${e.counter ? '' : `<button class="small primary" data-action="complete-ex" data-id="${esc(e.id)}">この演習を完了にする</button>`}
-    </div>`;
-  $('#today-task').innerHTML = body;
+  const notes = fig ? Examples.notes(fig) : [];
+  el.innerHTML = `
+    <div class="now-head"><span class="now-step">いまやること ${T.idx + 1}/${T.phases.length}</span><h2>${esc(p.label)}</h2><span class="pill">${p.min}分</span></div>
+    <div class="now-body ${fig ? '' : 'no-fig'}">
+      ${fig ? `<button class="now-fig" data-action="fig-open" data-fig="${esc(fig)}" title="大きく見る">${Examples.svg(fig, 'ex-svg')}</button>` : ''}
+      <div class="now-text">
+        <p class="now-desc">${esc(p.desc)}</p>
+        ${notes.length ? `<div class="now-notes-title">見るところ</div><ul class="now-notes">${notes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul>` : ''}
+        ${extra}
+        <div class="now-buttons">${btns.join('')}</div>
+      </div>
+    </div>
+    ${planListHtml(T.phases)}`;
+}
+
+/** お手本の図を大きく出す */
+function openFig(id) {
+  const ex = EX[id];
+  const name = ex ? ex.name : id === 'free:head' ? '頭部の立体' : id === 'free:body' ? '箱と円柱で人体を組む' : '';
+  $('#fig-title').textContent = `お手本の図：${name}`;
+  const notes = Examples.notes(id);
+  $('#fig-body').innerHTML = `${Examples.svg(id, 'ex-svg big')}
+    ${notes.length ? `<ul class="now-notes">${notes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul>` : ''}
+    <p class="note">この図は、要点を見るためにこのアプリで描いた説明用の図です。${ex ? '実際の作例や詳しい手順は公式ページ（英語・無料）で見られます。' : ''}</p>
+    ${ex ? `<button class="small" data-url="${esc(ex.lesson.url)}">公式ページ（${esc(ex.lesson.title)}）を開く</button>` : ''}`;
+  $('#fig-modal').hidden = false;
 }
 
 function boxCounterHtml() {
@@ -632,19 +716,6 @@ function boxCounterHtml() {
     </div>`;
 }
 
-function renderFreePlan() {
-  const plan = FREE_PLAN[new Date().getDay()];
-  let html = `<div class="task-name">${esc(plan.title)}</div><div class="task-desc">${esc(plan.desc)}</div>`;
-  if (plan.title === '分析模写') {
-    html += `<ul class="copy-points">${COPY_POINTS.map((c) => `<li><b>${esc(c.artist)}</b>：${esc(c.points)}</li>`).join('')}</ul>`;
-  }
-  if (Backend.isTauri && plan.tools && plan.tools.length) {
-    html += `<div class="tool-buttons">${plan.tools.map((t) => REF_TOOLS[t]).filter(Boolean)
-      .map((t) => `<button class="small" data-action="ref-open" data-mode="${t.mode}" ${t.guide ? `data-guide="${t.guide}"` : ''}>${esc(t.label)}</button>`).join('')}</div>`;
-  }
-  $('#free-plan').innerHTML = html;
-}
-
 const CHECK_ITEMS = [
   { key: 'warmup', label: 'ウォームアップを2種類' },
   { key: 'drill', label: 'Drawaboxの課題（途中で止めてよい）' },
@@ -653,8 +724,9 @@ const CHECK_ITEMS = [
 ];
 function renderChecklist() {
   const d = today();
-  const s = S.settings;
-  const mins = { warmup: s.warmup_min, drill: s.drill_min, free: s.free_min };
+  // 今日のメニューで、その項目に使う時間
+  const mins = {};
+  for (const p of T.phases) mins[p.key] = (mins[p.key] || 0) + p.min;
   $('#checklist').innerHTML = CHECK_ITEMS.map((c) => `
     <label class="check ${d.checks[c.key] ? 'on' : ''}">
       <input type="checkbox" data-check="${c.key}" ${d.checks[c.key] ? 'checked' : ''}>
@@ -663,7 +735,7 @@ function renderChecklist() {
   if (document.activeElement !== $('#memo')) $('#memo').value = d.memo || '';
 }
 
-// 自由描きのおすすめから開くお手本窓
+// 自由描きのおすすめ（いまやること）から開くお手本窓
 const REF_TOOLS = {
   image: { mode: 'image', label: 'お手本窓で原画を開く' },
   gesture: { mode: 'gesture', label: 'ジェスチャーを始める' },
@@ -685,9 +757,7 @@ function renderToday() {
   renderGestureToday();
   renderStreak();
   renderStart();
-  renderWarmup();
-  renderTask();
-  renderFreePlan();
+  renderNow();
   renderPick();
   renderStudy();
   FixedView.renderToday();
@@ -980,16 +1050,17 @@ function renderLessons() {
         : lessonStarted(l) ? '<span class="pill">進行中</span>'
           : l.optional ? '<span class="pill">任意</span>' : '';
     const exs = l.exercises.map((e) => {
+      const fig = Examples.has(e.id) ? `<button class="small ghost ex-fig-btn" data-action="fig-open" data-fig="${esc(e.id)}">お手本の図</button>` : '';
       if (e.counter) {
-        return `<div class="ex">${boxCounterHtml()}<div class="ex-desc">${esc(e.desc)}</div></div>`;
+        return `<div class="ex">${boxCounterHtml()}<div class="ex-desc">${esc(e.desc)}</div>${fig}</div>`;
       }
-      return `<label class="ex check ${isDone(e.id) ? 'on' : ''}">
+      return `<div class="ex-row"><label class="ex check ${isDone(e.id) ? 'on' : ''}">
         <input type="checkbox" data-ex="${esc(e.id)}" ${isDone(e.id) ? 'checked' : ''}>
         <span class="ex-text"><span class="ex-name">${esc(e.name)}</span>
           ${e.warmup ? '<span class="tag">ウォームアップ候補</span>' : ''}
           ${e.optional ? '<span class="tag">任意</span>' : ''}
           <span class="ex-desc">${esc(e.desc)}</span></span>
-      </label>`;
+      </label>${fig}</div>`;
     }).join('');
     return `<div class="card lesson ${done ? 'is-done' : ''} ${l === cur ? 'is-current' : ''}">
       <div class="card-head">
@@ -1351,9 +1422,6 @@ function renderStudyList() {
 // ---------- 設定 ----------
 function renderSettings() {
   const s = S.settings;
-  $('#set-warmup').value = s.warmup_min;
-  $('#set-drill').value = s.drill_min;
-  $('#set-free').value = s.free_min;
   $('#set-auto').checked = s.auto_advance;
   $('#set-sound').checked = s.sound;
   $('#set-ontop').checked = s.always_on_top;
@@ -1366,10 +1434,6 @@ function renderSettings() {
   renderPaths();
   for (const id of ['#set-rem-time', '#set-rem-cue', '#set-autostart']) $(id).disabled = !s.reminder_on;
   Backend.getAutostart().then((on) => { $('#set-autostart').checked = on; }).catch(() => {});
-  const practice = s.warmup_min + s.drill_min;
-  const warn = $('#ratio-warn');
-  warn.hidden = s.free_min >= practice;
-  warn.textContent = `いまは自由描き${s.free_min}分に対して、練習が${practice}分です。自由描きを減らしすぎないようにしましょう。`;
 }
 
 function renderPaths() {
@@ -1384,10 +1448,6 @@ function onSettingsChange() {
     return Number.isFinite(v) && v > 0 ? Math.min(v, 240) : def;
   };
   const s = S.settings;
-  const before = [s.warmup_min, s.drill_min, s.free_min].join();
-  s.warmup_min = num('#set-warmup', 5);
-  s.drill_min = num('#set-drill', 10);
-  s.free_min = num('#set-free', 15);
   s.auto_advance = $('#set-auto').checked;
   s.sound = $('#set-sound').checked;
   s.weekly_target = Habit.clampGoal($('#set-goal').value);
@@ -1410,11 +1470,6 @@ function onSettingsChange() {
   save();
   renderSettings();
   renderStreak();
-  // 時間配分が変わったときだけタイマーを組み直す。途中のセッションは消さない
-  if (before !== [s.warmup_min, s.drill_min, s.free_min].join()) {
-    if (timerIdle()) resetTimer();
-    else toast('時間配分は次のセッションから使われます');
-  }
   renderChecklist();
 }
 
@@ -1530,6 +1585,7 @@ document.addEventListener('click', (ev) => {
   const tab = ev.target.closest('.tab');
   if (tab) { showTab(tab.dataset.tab); return; }
   if (ev.target.id === 'modal') { closeModal(); return; }
+  if (ev.target.id === 'fig-modal') { $('#fig-modal').hidden = true; return; }
 
   const btn = ev.target.closest('[data-action]');
   if (!btn) return;
@@ -1537,17 +1593,45 @@ document.addEventListener('click', (ev) => {
     case 'timer-start': startPause(); break;
     case 'timer-skip': if (!T.finished) finishPhase(false); break;
     case 'timer-reset': resetTimer(); break;
-    case 'reroll': drawWarmup(); renderWarmup(); break;
+    case 'reroll':
+      drawWarmup();
+      if (timerIdle()) resetTimer();
+      renderStart();
+      break;
+    case 'plan-min':
+      T.total = Plan.clampMin(btn.dataset.min);
+      S.settings.plan_min = T.total;
+      T.more = false;
+      save();
+      if (timerIdle()) resetTimer();
+      renderStart();
+      break;
+    case 'more':
+      // 「もう少し描く」：選んだ時間で、ウォームアップなしのメニューを始める
+      T.more = true;
+      T.total = Plan.clampMin(btn.dataset.min);
+      resetTimer();
+      startSession(-1);
+      break;
+    case 'fig-open': openFig(btn.dataset.fig); break;
+    case 'fig-close': $('#fig-modal').hidden = true; break;
+    case 'go-lessons': showTab('lessons'); break;
+    case 'go-pick':
+      $('#more-tools').open = true;
+      $('#pick-card').scrollIntoView({ behavior: 'smooth', block: 'start' });
+      break;
     case 'complete-ex':
       setDone(btn.dataset.id, true);
       save();
-      toast(`「${EX[btn.dataset.id].name}」を完了にしました`);
+      toast(`「${EX[btn.dataset.id].name}」を完了にしました。次の時間から、次の演習がメニューに入ります`);
+      if (timerIdle()) resetTimer();
       renderToday();
       break;
     case 'box':
       setBoxCount(S.box_count + Number(btn.dataset.n));
       save();
-      if ($('#page-lessons').classList.contains('active')) renderLessons(); else renderTask();
+      if ($('#page-lessons').classList.contains('active')) renderLessons();
+      else { const bc = $('#now-card .box-counter'); if (bc) bc.outerHTML = boxCounterHtml(); }
       break;
     case 'pick-dir': pickDir(); break;
     case 'rescan': loadGallery(true); break;
@@ -1641,6 +1725,7 @@ document.addEventListener('click', (ev) => {
     case 'fx-show':
       showTab('today');
       if (!showAll && document.body.classList.contains('pre-start')) { showAll = true; renderStart(); }
+      $('#more-tools').open = true;
       $('#fixed-today').scrollIntoView({ behavior: 'smooth', block: 'start' });
       break;
     case 'go-reminder':
@@ -1714,9 +1799,10 @@ document.addEventListener('change', (ev) => {
     setDone(t.dataset.ex, t.checked);
     save();
     renderLessons();
-  } else if (t.name === 'mode') {
-    T.mode = t.value;
-    resetTimer();
+  } else if (t.id === 'plan-free') {
+    T.mode = t.checked ? 'free' : 'normal';
+    if (timerIdle()) resetTimer();
+    renderStart();
   } else if (t.id === 'kind-filter') {
     G.filter = t.value;
     renderGallery();
@@ -1765,6 +1851,7 @@ document.addEventListener('input', (ev) => {
 });
 
 document.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Escape' && !$('#fig-modal').hidden) { $('#fig-modal').hidden = true; return; }
   if (ev.key === 'Escape' && !$('#modal').hidden) closeModal();
 });
 
@@ -1788,7 +1875,7 @@ async function init() {
 
   // 土曜は「全部自由描き」を最初から選んでおく（変えてもよい）
   T.mode = defaultMode();
-  $(`input[name="mode"][value="${T.mode}"]`).checked = true;
+  T.total = Plan.clampMin(S.settings.plan_min);
   resetTimer();
   renderToday();
   if (S.settings.always_on_top) Backend.setAlwaysOnTop(true).catch(() => {});

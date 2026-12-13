@@ -57,6 +57,7 @@ impl Default for AppState {
 #[serde(default)]
 pub struct Settings {
     pub watch_dir: Option<String>,
+    /// 以下の3つは、前の版の時間配分（今は今日の画面で選んだ時間から plan.js が決めるので使っていない）
     pub warmup_min: u32,
     pub drill_min: u32,
     pub free_min: u32,
@@ -85,6 +86,8 @@ pub struct Settings {
     pub copy_group: String,
     /// 定点観測の最初のお題を用意したか（全部消したあとに、また足さないため）
     pub fixed_seeded: bool,
+    /// 今日の画面で選んだ、描く時間（分）。メニューはこの時間で組む
+    pub plan_min: u32,
 }
 
 impl Default for Settings {
@@ -108,6 +111,7 @@ impl Default for Settings {
             copy_dir: None,
             copy_group: String::new(),
             fixed_seeded: false,
+            plan_min: 30,
         }
     }
 }
