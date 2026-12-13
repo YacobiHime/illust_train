@@ -31,6 +31,8 @@ pub struct AppState {
     pub ink_checks: BTreeMap<String, InkCheck>,
     /// 定点観測のお題（fixed.js）
     pub fixed_themes: Vec<FixedTheme>,
+    /// 頭の角度ドリルの記録（古い順。headdrill.js）
+    pub head_drills: Vec<HeadDrillRec>,
 }
 
 impl Default for AppState {
@@ -46,6 +48,7 @@ impl Default for AppState {
             mistakes: Vec::new(),
             ink_checks: BTreeMap::new(),
             fixed_themes: Vec::new(),
+            head_drills: Vec::new(),
         }
     }
 }
@@ -118,6 +121,8 @@ pub struct DayRecord {
     pub sessions: u32,
     /// ジェスチャードローイングで描いた枚数
     pub gestures: u32,
+    /// 頭の角度ドリルで描いた数
+    pub heads: u32,
     /// 決めた分数（既定2分）描いて「今日はOK」になった
     pub ok: bool,
     /// タイマーを動かして描いた秒数
@@ -144,7 +149,7 @@ impl DayRecord {
     /// 描いたと数える日（チェック・ジェスチャー・決めた分数のどれか）。main.js の Habit.practiced と同じ
     pub fn practiced(&self) -> bool {
         let c = &self.checks;
-        c.warmup || c.drill || c.free || c.memo || self.gestures > 0 || self.ok
+        c.warmup || c.drill || c.free || c.memo || self.gestures > 0 || self.heads > 0 || self.ok
     }
 
     /// その日はもうお知らせしなくてよい（描いた・休み券・今日は休む）
@@ -169,6 +174,28 @@ pub struct ArtMeta {
     pub note: String,
     /// 定点観測のお題の id（空なら定点観測の絵ではない）
     pub fixed: String,
+}
+
+/// 頭の角度ドリルの1回分
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct HeadDrillRec {
+    /// "YYYY-MM-DD"
+    pub date: String,
+    /// 向き（度）。yaw＋＝画面の右、pitch＋＝上、roll＋＝画面の左にかしげる
+    pub yaw: i32,
+    pub pitch: i32,
+    pub roll: i32,
+    /// 難しさ "easy" / "normal" / "hard"
+    pub level: String,
+    /// お題の見せ方 "figure" / "flash" / "words"
+    pub show: String,
+    /// 描く時間（秒）
+    pub sec: u32,
+    /// 自分で付けた点 2＝合っていた / 1＝少しずれた / 0＝大きくずれた
+    pub score: u8,
+    /// ずれの種類（headdrill.js の TAGS の id）
+    pub tags: Vec<String>,
 }
 
 /// 定点観測のお題。月に1回、同じ条件で描く
@@ -407,6 +434,8 @@ mod tests {
         assert!(d.settled() && !d.practiced());
         let d = DayRecord { gestures: 3, ..Default::default() };
         assert!(d.practiced());
+        let d = DayRecord { heads: 2, ..Default::default() };
+        assert!(d.practiced());
     }
 
     #[test]
@@ -487,6 +516,29 @@ mod tests {
         // 前の版の記録（fixed が無い）も読める
         let old: ArtMeta = serde_json::from_str(r#"{"kind":"copy","note":"x"}"#).unwrap();
         assert_eq!(old.fixed, "");
+    }
+
+    #[test]
+    fn head_drills_roundtrip() {
+        let d = temp_dir("heads");
+        let mut s = AppState::default();
+        s.head_drills.push(HeadDrillRec {
+            date: "2026-12-13".into(),
+            yaw: -40,
+            pitch: 15,
+            roll: 0,
+            level: "normal".into(),
+            show: "figure".into(),
+            sec: 60,
+            score: 1,
+            tags: vec!["turn-less".into()],
+        });
+        s.days.entry("2026-12-13".into()).or_default().heads = 3;
+        save_to(&d, &s).unwrap();
+        let back = load_from(&d).unwrap();
+        assert_eq!(back.head_drills[0].yaw, -40);
+        assert_eq!(back.head_drills[0].tags, vec!["turn-less".to_string()]);
+        assert_eq!(back.days["2026-12-13"].heads, 3);
     }
 
     #[test]

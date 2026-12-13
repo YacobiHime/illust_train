@@ -49,6 +49,7 @@ const defaultState = () => ({
   mistakes: [],
   ink_checks: {},
   fixed_themes: [],
+  head_drills: [],
 });
 
 function normalize(s) {
@@ -64,6 +65,7 @@ function normalize(s) {
     mistakes: Array.isArray(s.mistakes) ? s.mistakes : [],
     ink_checks: s.ink_checks && typeof s.ink_checks === 'object' && !Array.isArray(s.ink_checks) ? s.ink_checks : {},
     fixed_themes: Array.isArray(s.fixed_themes) ? s.fixed_themes : [],
+    head_drills: Array.isArray(s.head_drills) ? s.head_drills : [],
   };
   // 定点観測の最初のお題は1回だけ用意する（全部やめたり消したりしても、また足さない）
   if (!out.settings.fixed_seeded) {
@@ -83,7 +85,7 @@ function dayRecord(key) {
   if (!S.days[key]) {
     S.days[key] = {
       checks: { warmup: false, drill: false, free: false, memo: false }, memo: '', warmup_picks: [], sessions: 0,
-      gestures: 0, ok: false, draw_sec: 0, rest: false, quiet: false, mood_before: 0, mood_after: 0, next: '',
+      gestures: 0, heads: 0, ok: false, draw_sec: 0, rest: false, quiet: false, mood_before: 0, mood_after: 0, next: '',
       copy_offer: [], copy_rerolls: 0, copy_pick: '',
     };
   }
@@ -671,8 +673,11 @@ const REF_TOOLS = {
 };
 
 function renderGestureToday() {
-  const n = today().gestures || 0;
-  $('#gesture-today').textContent = n ? `今日のジェスチャー：${n}枚` : '';
+  const d = today();
+  const parts = [];
+  if (d.gestures) parts.push(`ジェスチャー：${d.gestures}枚`);
+  if (d.heads) parts.push(`頭の角度ドリル：${d.heads}こ`);
+  $('#gesture-today').textContent = parts.length ? `今日の${parts.join('　')}` : '';
 }
 
 function renderToday() {
@@ -1184,6 +1189,7 @@ function renderHistory() {
     ['30分セッション', `${sessions}回`],
     ['250ボックス', `${S.box_count}個`],
     ['ジェスチャー', `${gestures}枚`],
+    ['頭の角度ドリル', `${S.head_drills.length}こ`],
   ].map(([k, v]) => `<div class="stat"><div class="stat-v">${v}</div><div class="stat-k">${k}</div></div>`).join('');
 
   // 16週間ぶんのカレンダー（列＝週（月曜はじまり）、行＝曜日）。目標を達成した週には印を付ける
@@ -1200,12 +1206,13 @@ function renderHistory() {
       if (k > todayKey) { cells += '<i class="future"></i>'; continue; }
       const rec = S.days[k];
       const checks = rec ? Object.values(rec.checks || {}).filter(Boolean).length : 0;
-      const n = Math.max(checks, rec && (rec.gestures || rec.ok) ? 1 : 0);
+      const n = Math.max(checks, rec && (rec.gestures || rec.heads || rec.ok) ? 1 : 0);
       const rest = Habit.rested(rec);
       const parts = [jpDate(k)];
       if (checks) parts.push(`チェック${checks}個`);
       if (rec && rec.draw_sec) parts.push(`タイマー${Math.round(rec.draw_sec / 60)}分`);
       if (rec && rec.gestures) parts.push(`ジェスチャー${rec.gestures}枚`);
+      if (rec && rec.heads) parts.push(`頭の角度ドリル${rec.heads}こ`);
       if (rest) parts.push('休み券');
       if (rec && rec.mood_before && rec.mood_after) parts.push(`気分 ${rec.mood_before}→${rec.mood_after}`);
       const tip = parts.join('　') + (rec && rec.memo ? '\n' + rec.memo : '');
@@ -1218,6 +1225,7 @@ function renderHistory() {
   renderMoodChart();
   renderMistakes();
   renderStudyList();
+  renderHeadDrill();
   Check.renderTrend();
 
   const memos = Object.entries(S.days).filter(([, d]) => d.memo).sort((a, b) => (a[0] < b[0] ? 1 : -1));
@@ -1454,6 +1462,50 @@ function onGestureFinished({ count }) {
   renderStreak();
   renderStart();
   if ($('#page-history').classList.contains('active')) renderHistory();
+}
+
+/** お手本窓の頭の角度ドリルで、1つ答え合わせした（'headdrill:record' で届く） */
+function onHeadDrill(p) {
+  const r = HeadDrill.cleanRecord(p, todayKey);
+  if (!r) return;
+  S.head_drills.push(r);
+  if (S.head_drills.length > 5000) S.head_drills.splice(0, S.head_drills.length - 5000);
+  const d = today();
+  d.heads = (d.heads || 0) + 1;
+  save();
+  renderGestureToday();
+  renderStreak();
+  renderStart();
+  if ($('#page-history').classList.contains('active')) renderHistory();
+}
+
+/** 記録の画面：頭の角度ドリルの向きごとの点・苦手な向き・多いずれ */
+function renderHeadDrill() {
+  const el = $('#headdrill-stats');
+  if (!el) return;
+  const all = S.head_drills;
+  if (!all.length) {
+    el.innerHTML = '<p class="muted">お手本窓の「頭ドリル」で描いて答え合わせすると、向きごとの点がここに並びます。苦手な向きほど、お題に出やすくなります。</p>';
+    return;
+  }
+  const since = Study.addDaysKey(todayKey, -29);
+  const recent = all.filter((r) => r.date >= since);
+  const rs = HeadDrill.summary(recent);
+  const s = HeadDrill.summary(all.slice(-300));
+  const pct = (avg) => `${Math.round((avg / 2) * 100)}%`;
+  const cell = (key) => {
+    const g = s.grid[key];
+    if (!g) return '<td class="hd-none">—</td>';
+    const a = g.avg / 2;
+    return `<td style="background:rgba(47,95,158,${(0.1 + a * 0.55).toFixed(2)});color:${a > 0.6 ? '#fff' : 'inherit'}"
+      title="${esc(`${HeadDrill.bucketLabel(key)}：${g.n}回、点 ${pct(g.avg)}`)}">${pct(g.avg)}<small>${g.n}</small></td>`;
+  };
+  const table = `<table class="hd-grid"><thead><tr><th></th>${HeadDrill.YAW_KEYS.map((k) => `<th>${esc(HeadDrill.YAW_LABEL[k]).replace('・', '<br>')}</th>`).join('')}</tr></thead>
+    <tbody>${HeadDrill.PITCH_KEYS.map((p) => `<tr><th>${HeadDrill.PITCH_LABEL[p]}</th>${HeadDrill.YAW_KEYS.map((y) => cell(`${y}:${p}`)).join('')}</tr>`).join('')}</tbody></table>`;
+  const weak = s.weak.length ? `<p class="hd-weak">苦手な向き：${s.weak.map((w) => `<b>${esc(w.label)}</b>（${pct(w.avg)}）`).join('、')}　← お題に出やすくなっています</p>` : '';
+  const tags = s.tags.slice(0, 3).map((t) => `<li><b>${esc(t.label)}</b>（${t.n}回）：${esc(t.tip)}</li>`).join('');
+  el.innerHTML = `<p class="note">ぜんぶで${all.length}こ。直近30日は${rs.n}こ${rs.n ? `（点 ${pct(rs.avg)}）` : ''}。点は「合っていた」を100%、「少しずれた」を50%として、最近の300こで出しています。</p>
+    <div class="hd-wrap">${table}</div>${weak}${tags ? `<h3>多いずれ</h3><ul class="hd-tips">${tags}</ul>` : ''}`;
 }
 
 // ---------- タブ ----------
@@ -1749,6 +1801,7 @@ async function init() {
   Backend.onRefThrough(applyRefThrough).catch(() => {});
   Backend.onGestureFinished(onGestureFinished).catch(() => {});
   Backend.onStudyRecord(onStudyRecord).catch(() => {});
+  Backend.onHeadDrill(onHeadDrill).catch(() => {});
   Backend.getClickThrough().then(applyRefThrough).catch(() => {});
   Backend.shortcutStatus().then((msg) => {
     if (!msg) return;

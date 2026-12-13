@@ -487,3 +487,13 @@ body.mini .toast { bottom: 4px; left: 6px; right: 6px; transform: none; text-ali
 .fx-form-buttons { display: flex; gap: 6px; }
 .fx-archived { margin-top: 10px; font-size: 13px; }
 .fx-archived summary { cursor: pointer; color: var(--muted); }
+
+/* ---------- 頭の角度ドリル（記録） ---------- */
+.hd-wrap { overflow-x: auto; }
+.hd-grid { border-collapse: separate; border-spacing: 2px; font-size: 12px; }
+.hd-grid th { font-weight: normal; color: var(--muted, #888); padding: 2px 4px; line-height: 1.3; }
+.hd-grid td { width: 58px; height: 40px; text-align: center; border-radius: 4px; font-variant-numeric: tabular-nums; line-height: 1.2; }
+.hd-grid td small { display: block; font-size: 10px; opacity: .8; }
+.hd-grid td.hd-none { color: #bbb; background: rgba(0, 0, 0, .03); }
+.hd-weak { margin: 8px 0 0; font-size: 13px; }
+.hd-tips { margin: 4px 0 0; padding-left: 1.2em; font-size: 13px; line-height: 1.6; }

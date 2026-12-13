@@ -1,7 +1,7 @@
 'use strict';
 // お手本窓：資料を見る（反転・白黒・方眼・拡大）／SAI2 の上に重ねる（半透明・クリック透過）／
 // 記憶で描く（見て覚える→隠して描く→重ねて比べる）／ずれの記録／
-// ジェスチャードローイング／頭と箱のガイド。
+// ジェスチャードローイング／頭と箱のガイド／頭の角度ドリル。
 // 練習記録（state.json）はメイン窓だけが書く（ここからはイベントで頼む）。ここの設定は localStorage に置く。
 
 const $ = (s, el = document) => el.querySelector(s);
@@ -11,7 +11,7 @@ const IN_TAURI = !!(TAURI && TAURI.core);
 const win = () => TAURI.window.getCurrentWindow();
 const invoke = (cmd, args) => TAURI.core.invoke(cmd, args);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const MODES = ['image', 'memory', 'gesture', 'guide'];
+const MODES = ['image', 'memory', 'gesture', 'guide', 'drill'];
 
 function toast(msg) {
   const el = $('#toast');
@@ -34,6 +34,8 @@ const DEFAULTS = {
   gesture: { dir: null, sec: 60, count: 10 },
   memory: { look: 60, draw: 300 },
   guide: { type: 'head', yaw: 0, pitch: 0, roll: 0, persp: 30, w: 100, h: 100, d: 100, hidden: true, color: '#e0463a', ox: 0, oy: 0, size: 1 },
+  // 頭の角度ドリル（ox・oy・size … 答え合わせのガイドの位置と大きさ。描く位置は毎回だいたい同じなので覚えておく）
+  drill: { level: 'normal', show: 'figure', sec: 60, count: 5, ox: 0, oy: 0, size: 1, fold: false },
   win: null, // { x, y, w, h }
 };
 function loadPrefs() {
@@ -44,6 +46,7 @@ function loadPrefs() {
       gesture: { ...DEFAULTS.gesture, ...(p.gesture || {}) },
       memory: { ...DEFAULTS.memory, ...(p.memory || {}) },
       guide: { ...DEFAULTS.guide, ...(p.guide || {}) },
+      drill: { ...DEFAULTS.drill, ...(p.drill || {}) },
     };
   } catch (_) {
     return structuredClone(DEFAULTS);
@@ -158,7 +161,7 @@ function renderGrid() {
   const svg = $('#grid-svg');
   const n = Number(P.grid);
   const mode = document.body.dataset.mode;
-  if (!n || !V.w || mode === 'guide' || mode === 'memory') { svg.innerHTML = ''; return; }
+  if (!n || !V.w || mode === 'guide' || mode === 'memory' || mode === 'drill') { svg.innerHTML = ''; return; }
   const x0 = V.x, y0 = V.y, w = V.w * V.s, h = V.h * V.s;
   let d = `M${x0},${y0}h${w}v${h}h${-w}Z`;
   for (let i = 1; i < n; i++) {
@@ -169,18 +172,28 @@ function renderGrid() {
 }
 
 // ホイールで拡大縮小（カーソルの位置を中心に）、ドラッグで移動、ダブルクリックで全体
+/** ドラッグ・ホイールで動かすガイド（ガイドのモード、ドリルの答え合わせ中）。無ければ null */
+function movableGuide() {
+  const mode = document.body.dataset.mode;
+  if (mode === 'guide') return { g: P.guide, render: renderGuide };
+  if (mode === 'drill' && D.phase === 'check') return { g: P.drill, render: renderDrillGuide };
+  return null;
+}
+
 stage.addEventListener('wheel', (ev) => {
-  if (ev.target.closest('#rec-panel, #m-msg, #g-done')) return;
+  if (ev.target.closest('#rec-panel, #m-msg, #g-done, #d-check, #d-done, #d-prompt')) return;
   ev.preventDefault();
   const r = stage.getBoundingClientRect();
   const px = ev.clientX - r.left, py = ev.clientY - r.top;
   const k = Math.pow(1.0015, -ev.deltaY);
-  if (document.body.dataset.mode === 'guide') {
-    P.guide.size = Math.min(4, Math.max(0.2, P.guide.size * k));
+  const mg = movableGuide();
+  if (mg) {
+    mg.g.size = Math.min(4, Math.max(0.2, mg.g.size * k));
     savePrefs();
-    renderGuide();
+    mg.render();
     return;
   }
+  if (document.body.dataset.mode === 'drill') return;
   if (!V.w) return;
   const s = Math.min(20, Math.max(0.05, V.s * k));
   V.x = px - ((px - V.x) * s) / V.s;
@@ -191,18 +204,20 @@ stage.addEventListener('wheel', (ev) => {
 
 let drag = null;
 stage.addEventListener('pointerdown', (ev) => {
-  if (ev.button !== 0 || ev.target.closest('button, input, #g-done, #rec-panel, #m-msg')) return;
-  drag = { x: ev.clientX, y: ev.clientY, vx: V.x, vy: V.y, ox: P.guide.ox, oy: P.guide.oy };
+  if (ev.button !== 0 || ev.target.closest('button, input, #g-done, #rec-panel, #m-msg, #d-check, #d-done, #d-prompt')) return;
+  const mg = movableGuide();
+  if (!mg && document.body.dataset.mode === 'drill') return;
+  drag = { x: ev.clientX, y: ev.clientY, vx: V.x, vy: V.y, ox: mg ? mg.g.ox : 0, oy: mg ? mg.g.oy : 0, mg };
   stage.setPointerCapture(ev.pointerId);
   stage.classList.add('panning');
 });
 stage.addEventListener('pointermove', (ev) => {
   if (!drag) return;
   const dx = ev.clientX - drag.x, dy = ev.clientY - drag.y;
-  if (document.body.dataset.mode === 'guide') {
-    P.guide.ox = drag.ox + dx;
-    P.guide.oy = drag.oy + dy;
-    renderGuide();
+  if (drag.mg) {
+    drag.mg.g.ox = drag.ox + dx;
+    drag.mg.g.oy = drag.oy + dy;
+    drag.mg.render();
   } else {
     V.x = drag.vx + dx;
     V.y = drag.vy + dy;
@@ -210,18 +225,19 @@ stage.addEventListener('pointermove', (ev) => {
   }
 });
 const endDrag = () => {
-  if (drag && document.body.dataset.mode === 'guide') savePrefs();
+  if (drag && drag.mg) savePrefs();
   drag = null;
   stage.classList.remove('panning');
 };
 stage.addEventListener('pointerup', endDrag);
 stage.addEventListener('pointercancel', endDrag);
 stage.addEventListener('dblclick', (ev) => {
-  if (ev.target.closest('button, input, #g-done, #rec-panel, #m-msg')) return;
-  if (document.body.dataset.mode === 'guide') {
-    P.guide.ox = 0; P.guide.oy = 0; P.guide.size = 1;
+  if (ev.target.closest('button, input, #g-done, #rec-panel, #m-msg, #d-check, #d-done, #d-prompt')) return;
+  const mg = movableGuide();
+  if (mg) {
+    mg.g.ox = 0; mg.g.oy = 0; mg.g.size = 1;
     savePrefs();
-    renderGuide();
+    mg.render();
   } else {
     fit();
   }
@@ -232,6 +248,7 @@ function setMode(mode, force = false) {
   if (!MODES.includes(mode)) mode = 'image';
   if (!force && mode === document.body.dataset.mode) return;
   if (mode !== 'gesture' && G.running) endGestureEarly();
+  if (mode !== 'drill' && D.phase !== 'idle') stopDrill();
   if (mode !== 'memory' && M.phase !== 'idle') stopMemory();
   resetRecPanel();
   document.body.dataset.mode = mode;
@@ -251,6 +268,7 @@ function setMode(mode, force = false) {
     updateGestureStatus();
   }
   if (mode === 'guide') renderGuide();
+  if (mode === 'drill') renderDrill();
   renderMemory();
   renderFocus();
   measureBar();
@@ -277,6 +295,7 @@ function applyThrough(on) {
   else showRecPanel();
   measureBar();
   if (M.phase === 'draw' || M.phase === 'compare') renderMemory();
+  if (document.body.dataset.mode === 'drill') renderDrill();
 }
 async function setThrough(on) {
   if (!IN_TAURI) { applyThrough(on); return; }
@@ -294,7 +313,10 @@ function measureBar() {
 }
 const resizeObs = new ResizeObserver(() => {
   measureBar();
-  if (document.body.dataset.mode === 'guide') renderGuide(); else renderGrid();
+  const mode = document.body.dataset.mode;
+  if (mode === 'guide') renderGuide();
+  else if (mode === 'drill') renderDrillGuide();
+  else renderGrid();
 });
 resizeObs.observe(document.body);
 resizeObs.observe($('#bar'));
@@ -729,27 +751,39 @@ function renderGuide() {
     cx: r.width / 2 + g.ox, cy: r.height / 2 + g.oy,
     scale: Math.min(r.width, r.height) * 0.3 * g.size,
   };
-  const poly = (pts) => pts.map((p) => p.map((v) => v.toFixed(1)).join(',')).join(' ');
-  const line = (pts, hidden, width = 2) => {
-    if (hidden && !g.hidden) return '';
-    const dash = hidden ? 'stroke-dasharray="6 5" opacity=".55"' : '';
-    return `<polyline points="${poly(pts)}" fill="none" stroke="rgba(255,255,255,.7)" stroke-width="${width + 2}" ${dash} stroke-linecap="round" stroke-linejoin="round"/>
-      <polyline points="${poly(pts)}" fill="none" stroke="${g.color}" stroke-width="${width}" ${dash} stroke-linecap="round" stroke-linejoin="round"/>`;
-  };
-  let out = '';
   if (g.type === 'box') {
+    const line = svgLine(g.color, g.hidden);
     const b = Guide.box({ ...base, w: g.w / 100, h: g.h / 100, d: g.d / 100 });
     // 隠れ線を先に描いて、見える線を上に重ねる
+    let out = '';
     for (const e of b.edges.filter((x) => x.hidden)) out += line(e.points, true);
     for (const e of b.edges.filter((x) => !x.hidden)) out += line(e.points, false);
+    svg.innerHTML = out;
   } else {
-    const h = Guide.head(base);
-    out += `<circle cx="${h.outline.cx}" cy="${h.outline.cy}" r="${h.outline.r}" fill="none" stroke="rgba(255,255,255,.7)" stroke-width="4"/>
-      <circle cx="${h.outline.cx}" cy="${h.outline.cy}" r="${h.outline.r}" fill="none" stroke="${g.color}" stroke-width="2"/>`;
-    for (const l of h.lines.filter((x) => x.hidden)) out += line(l.points, true);
-    for (const l of h.lines.filter((x) => !x.hidden)) out += line(l.points, false, l.kind === 'eye' ? 2.75 : 2);
+    svg.innerHTML = headSvg(base, g.color, g.hidden);
   }
-  svg.innerHTML = out;
+}
+
+/** 線を SVG にする関数（白いふち付き）。showHidden=false なら隠れ線は描かない */
+function svgLine(color, showHidden, halo = 2) {
+  const poly = (pts) => pts.map((p) => p.map((v) => v.toFixed(1)).join(',')).join(' ');
+  return (pts, hidden, width = 2) => {
+    if (hidden && !showHidden) return '';
+    const dash = hidden ? 'stroke-dasharray="6 5" opacity=".55"' : '';
+    return `<polyline points="${poly(pts)}" fill="none" stroke="rgba(255,255,255,.7)" stroke-width="${width + halo}" ${dash} stroke-linecap="round" stroke-linejoin="round"/>
+      <polyline points="${poly(pts)}" fill="none" stroke="${color}" stroke-width="${width}" ${dash} stroke-linecap="round" stroke-linejoin="round"/>`;
+  };
+}
+
+/** 頭のガイド（球の輪郭・中心線・目の高さの線・顔の向き）の SVG */
+function headSvg(base, color, showHidden, width = 2) {
+  const line = svgLine(color, showHidden);
+  const h = Guide.head(base);
+  let out = `<circle cx="${h.outline.cx}" cy="${h.outline.cy}" r="${h.outline.r}" fill="none" stroke="rgba(255,255,255,.7)" stroke-width="${width + 2}"/>
+    <circle cx="${h.outline.cx}" cy="${h.outline.cy}" r="${h.outline.r}" fill="none" stroke="${color}" stroke-width="${width}"/>`;
+  for (const l of h.lines.filter((x) => x.hidden)) out += line(l.points, true, width);
+  for (const l of h.lines.filter((x) => !x.hidden)) out += line(l.points, false, l.kind === 'eye' ? width * 1.375 : width);
+  return out;
 }
 
 function syncGuideInputs() {
@@ -758,6 +792,165 @@ function syncGuideInputs() {
   for (const k of GUIDE_INPUTS) $(`#gd-${k}`).value = g[k];
   $('#gd-hidden').checked = g.hidden;
   $('#gd-color').value = g.color;
+}
+
+
+// ---------- 頭の角度ドリル ----------
+// phase: idle（始める前・終わった後）→ draw（お題を見て描く）→ check（ガイドを重ねて答え合わせ）→ draw … → idle
+// 記録はメイン窓が書く（1つ答え合わせするたびに 'headdrill:record' で送る）。
+// お題の選び方に使う自分の記録は、この窓の localStorage にも置く。
+const D = { phase: 'idle', idx: 0, cur: null, endsAt: 0, flashT: null, score: null, tags: [], results: [], wasThrough: false };
+const DRILL_HIST_KEY = 'oekaki-headdrill-hist';
+
+function drillHistory() {
+  try {
+    const h = JSON.parse(localStorage.getItem(DRILL_HIST_KEY) || '[]');
+    return Array.isArray(h) ? h : [];
+  } catch (_) {
+    return [];
+  }
+}
+function pushDrillHistory(rec) {
+  const h = drillHistory();
+  h.push({ yaw: rec.yaw, pitch: rec.pitch, roll: rec.roll, score: rec.score });
+  try { localStorage.setItem(DRILL_HIST_KEY, JSON.stringify(h.slice(-300))); } catch (_) { /* 容量不足など */ }
+}
+
+const drillAngles = () => ({ yaw: D.cur.yaw, pitch: D.cur.pitch, roll: D.cur.roll });
+
+/** 右上の小さなお題の図 */
+function renderMini() {
+  const show = P.drill.show === 'figure' || (P.drill.show === 'flash' && !D.flashGone);
+  $('#d-mini').style.display = show ? '' : 'none';
+  if (!show) return;
+  $('#d-mini').innerHTML = headSvg({ ...drillAngles(), persp: 0.3, cx: 60, cy: 60, scale: 40 }, '#2f5f9e', false, 2);
+}
+
+/** 答え合わせのガイド（ドラッグ・ホイールで、描いた頭に合わせる） */
+function renderDrillGuide() {
+  const svg = $('#guide-svg');
+  if (document.body.dataset.mode !== 'drill' || D.phase !== 'check' || !D.cur) { svg.innerHTML = ''; return; }
+  const r = stage.getBoundingClientRect();
+  if (!r.width) return;
+  const g = P.drill;
+  svg.innerHTML = headSvg({
+    ...drillAngles(), persp: P.guide.persp / 100,
+    cx: r.width / 2 + g.ox, cy: r.height / 2 + g.oy,
+    scale: Math.min(r.width, r.height) * 0.3 * g.size,
+  }, P.guide.color, true);
+}
+
+function renderDrillStatus() {
+  const n = Number(P.drill.count);
+  $('#d-status').textContent = D.phase === 'idle' ? '' : `${Math.min(D.idx + 1, n)} / ${n}`;
+  $('#d-start').hidden = D.phase !== 'idle';
+  $('#d-stop').hidden = D.phase === 'idle';
+  for (const id of ['#d-level', '#d-show', '#d-sec', '#d-count']) $(id).disabled = D.phase !== 'idle';
+}
+
+function renderDrill() {
+  const mode = document.body.dataset.mode;
+  const on = mode === 'drill';
+  $('#d-intro').hidden = !on || D.phase !== 'idle' || !$('#d-done').hidden;
+  $('#d-prompt').hidden = !on || D.phase !== 'draw';
+  $('#d-check').hidden = !on || D.phase !== 'check' || through;
+  renderDrillStatus();
+  renderDrillGuide();
+}
+
+function drillTime() {
+  if (D.phase !== 'draw') return;
+  const left = Math.max(0, D.endsAt - Date.now());
+  const s = Math.ceil(left / 1000);
+  const t = $('#d-time');
+  t.textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+  t.classList.toggle('soon', s <= 5);
+  if (left <= 0) toCheck();
+}
+setInterval(drillTime, 200);
+
+function startDrill() {
+  D.idx = 0;
+  D.results = [];
+  D.cur = null;
+  D.wasThrough = false;
+  $('#d-done').hidden = true;
+  nextHead();
+}
+
+async function nextHead() {
+  D.cur = HeadDrill.pick(P.drill.level, drillHistory(), Math.random, D.cur);
+  D.phase = 'draw';
+  D.score = null;
+  D.tags = [];
+  D.flashGone = P.drill.show === 'words';
+  clearTimeout(D.flashT);
+  if (P.drill.show === 'flash') D.flashT = setTimeout(() => { D.flashGone = true; if (D.phase === 'draw') renderMini(); }, HeadDrill.FLASH_MS);
+  D.endsAt = Date.now() + Number(P.drill.sec) * 1000;
+  $('#d-words').textContent = HeadDrill.describe(D.cur);
+  renderMini();
+  renderDrill();
+  drillTime();
+  // 答え合わせのために外した透過を、描くときに戻す
+  if (D.wasThrough && !through) { D.wasThrough = false; await setThrough(true); }
+}
+
+/** 時間になった（か「描けた」）：ガイドを重ねて答え合わせ */
+async function toCheck() {
+  if (D.phase !== 'draw') return;
+  clearTimeout(D.flashT);
+  D.phase = 'check';
+  beep();
+  if (!P.overlay) setOverlay(true); // 下の SAI2 の絵に重ねる
+  if (through) { D.wasThrough = true; await setThrough(false); } // ガイドを動かせるように
+  $('#d-check-words').textContent = HeadDrill.describe(D.cur);
+  renderDrillCheck();
+  renderDrill();
+}
+
+function renderDrillCheck() {
+  $('#d-check').classList.toggle('folded', !!P.drill.fold);
+  $('#d-fold').textContent = P.drill.fold ? 'ひらく' : 'たたむ';
+  $('#d-scores').innerHTML = HeadDrill.SCORES.map((s) => `<button data-score="${s.v}" class="${D.score === s.v ? 'on' : ''}">${s.label}</button>`).join('');
+  $('#d-tags').innerHTML = HeadDrill.TAGS.map((t) => `<button data-tag="${t.id}" class="${D.tags.includes(t.id) ? 'on' : ''}" title="${esc(t.tip)}">${esc(t.label)}</button>`).join('');
+  const last = D.tags[D.tags.length - 1];
+  $('#d-tip').textContent = last ? `次は：${HeadDrill.TAG[last].tip}` : '';
+  $('#d-msg').textContent = '';
+  $('#d-next').textContent = D.idx + 1 >= Number(P.drill.count) ? '記録して終わる' : '記録して次へ';
+}
+
+function recordHead() {
+  if (D.phase !== 'check') return;
+  if (D.score === null) { $('#d-msg').textContent = 'どうだったかを選んでください'; return; }
+  const rec = { ...drillAngles(), level: P.drill.level, show: P.drill.show, sec: Number(P.drill.sec), score: D.score, tags: HeadDrill.cleanTags(D.tags) };
+  pushDrillHistory(rec);
+  D.results.push(rec);
+  if (IN_TAURI) TAURI.event.emitTo('main', 'headdrill:record', rec).catch(() => {});
+  D.idx++;
+  if (D.idx >= Number(P.drill.count)) finishDrill();
+  else nextHead();
+}
+
+function finishDrill() {
+  D.phase = 'idle';
+  beep(true);
+  const s = HeadDrill.summary(D.results);
+  const good = D.results.filter((r) => r.score === 2).length;
+  const tips = s.tags.slice(0, 2).map((t) => `<li><b>${esc(t.label)}</b>（${t.n}回）：${esc(t.tip)}</li>`).join('');
+  $('#d-done').innerHTML = `<div>おつかれさま</div><b>${s.n}こ</b>
+    <div class="muted">合っていた ${good} ／ 少しずれた ${D.results.filter((r) => r.score === 1).length} ／ 大きくずれた ${D.results.filter((r) => r.score === 0).length}</div>
+    ${tips ? `<ul class="d-sum">${tips}</ul>` : ''}
+    <div><button class="primary" id="d-again">もう一度</button> <button id="d-close-done">閉じる</button></div>`;
+  $('#d-done').hidden = false;
+  renderDrill();
+}
+
+/** やめる（答え合わせ済みの分は記録してある） */
+function stopDrill() {
+  clearTimeout(D.flashT);
+  D.phase = 'idle';
+  if (D.results.length) toast(`頭の角度ドリルをやめました（${D.results.length}こを記録）`);
+  renderDrill();
 }
 
 // ---------- 操作 ----------
@@ -769,6 +962,7 @@ $('#overlay').addEventListener('change', (e) => {
 $('#through-btn').addEventListener('click', () => setThrough(!through));
 $('#close-btn').addEventListener('click', async () => {
   endGestureEarly();
+  if (D.phase !== 'idle') stopDrill();
   if (IN_TAURI) await rememberWindow();
   flushPrefs();
   if (IN_TAURI) win().close(); else window.close();
@@ -813,6 +1007,33 @@ $('#gd-reset').addEventListener('click', () => {
   syncGuideInputs();
   savePrefs();
   renderGuide();
+});
+
+$('#d-level').addEventListener('change', (e) => { P.drill.level = e.target.value; savePrefs(); });
+$('#d-show').addEventListener('change', (e) => { P.drill.show = e.target.value; savePrefs(); });
+$('#d-sec').addEventListener('change', (e) => { P.drill.sec = Number(e.target.value); savePrefs(); });
+$('#d-count').addEventListener('change', (e) => { P.drill.count = Number(e.target.value); savePrefs(); });
+$('#d-start').addEventListener('click', startDrill);
+$('#d-stop').addEventListener('click', stopDrill);
+$('#d-drawn').addEventListener('click', toCheck);
+$('#d-next').addEventListener('click', recordHead);
+$('#d-fold').addEventListener('click', () => { P.drill.fold = !P.drill.fold; savePrefs(); renderDrillCheck(); });
+$('#d-scores').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-score]');
+  if (!b) return;
+  D.score = Number(b.dataset.score);
+  renderDrillCheck();
+});
+$('#d-tags').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-tag]');
+  if (!b) return;
+  const id = b.dataset.tag;
+  D.tags = D.tags.includes(id) ? D.tags.filter((t) => t !== id) : HeadDrill.cleanTags([...D.tags, id]);
+  renderDrillCheck();
+});
+$('#d-done').addEventListener('click', (e) => {
+  if (e.target.id === 'd-again') startDrill();
+  if (e.target.id === 'd-close-done') { $('#d-done').hidden = true; renderDrill(); }
 });
 
 // 右下のつまみで窓の大きさを変える
@@ -875,6 +1096,10 @@ async function init() {
   $('#m-look').value = String(P.memory.look);
   $('#m-draw').value = String(P.memory.draw);
   $('#m-opacity').value = P.opacity;
+  $('#d-level').value = P.drill.level;
+  $('#d-show').value = P.drill.show;
+  $('#d-sec').value = String(P.drill.sec);
+  $('#d-count').value = String(P.drill.count);
   buildRecTags();
   syncGuideInputs();
   setOverlay(P.overlay);

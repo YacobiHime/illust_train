@@ -28,9 +28,9 @@ const Habit = (() => {
     return Array.from({ length: 7 }, (_, i) => addDaysKey(monday, i));
   }
 
-  /** 描いたと数える日：チェック・ジェスチャー・決めた分数（2分）のどれか。state.rs の practiced と同じ */
+  /** 描いたと数える日：チェック・ジェスチャー・頭の角度ドリル・決めた分数（2分）のどれか。state.rs の practiced と同じ */
   function practiced(rec) {
-    return !!rec && (Object.values(rec.checks || {}).some(Boolean) || (rec.gestures || 0) > 0 || !!rec.ok);
+    return !!rec && (Object.values(rec.checks || {}).some(Boolean) || (rec.gestures || 0) > 0 || (rec.heads || 0) > 0 || !!rec.ok);
   }
   /** 休み券を使った日。その日に結局描いたら、券は使わなかったことにする */
   function rested(rec) {

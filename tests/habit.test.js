@@ -23,6 +23,7 @@ test('描いた日：チェック・ジェスチャー・2分のどれか。休�
   assert.ok(!H.practiced(undefined));
   assert.ok(!H.practiced({ checks: {}, memo: '', warmup_picks: ['a'] }));
   assert.ok(H.practiced({ checks: { memo: true } }));
+  assert.ok(H.practiced({ checks: {}, heads: 2 }), "頭の角度ドリルを描いた日も数える");
   assert.ok(H.practiced({ checks: {}, gestures: 2 }));
   assert.ok(H.practiced({ checks: {}, ok: true }));
   assert.ok(H.rested(rest()));

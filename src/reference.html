@@ -15,6 +15,7 @@
         <button data-mode="memory" class="mode" title="絵を少し見て覚え、隠してから見ないで描く">記憶</button>
         <button data-mode="gesture" class="mode">ジェスチャー</button>
         <button data-mode="guide" class="mode">ガイド</button>
+        <button data-mode="drill" class="mode" title="ランダムな向きの頭を描いて、ガイドを重ねて答え合わせ">頭ドリル</button>
       </div>
       <div class="spacer" data-tauri-drag-region></div>
       <label class="toggle" title="背景を透明にして、下のSAI2が見えるようにする"><input type="checkbox" id="overlay"> 重ねる</label>
@@ -91,6 +92,34 @@
       <span id="g-status" class="muted"></span>
     </div>
 
+    <!-- 頭の角度ドリル -->
+    <div class="row sub" data-for="drill" data-tauri-drag-region>
+      <select id="d-level" title="角度の範囲">
+        <option value="easy">やさしい</option>
+        <option value="normal">ふつう</option>
+        <option value="hard">むずかしい</option>
+      </select>
+      <select id="d-show" title="お題の見せ方">
+        <option value="figure">図を見ながら</option>
+        <option value="flash">図は5秒だけ</option>
+        <option value="words">言葉だけ</option>
+      </select>
+      <label>1つ <select id="d-sec">
+        <option value="30">30秒</option>
+        <option value="60">1分</option>
+        <option value="90">1分30秒</option>
+        <option value="120">2分</option>
+      </select></label>
+      <label><select id="d-count">
+        <option value="3">3こ</option>
+        <option value="5">5こ</option>
+        <option value="10">10こ</option>
+      </select></label>
+      <button id="d-start" class="small primary">開始</button>
+      <button id="d-stop" class="small ghost" hidden>やめる</button>
+      <span id="d-status" class="muted"></span>
+    </div>
+
     <!-- ガイド -->
     <div class="row sub" data-for="guide" data-tauri-drag-region>
       <select id="gd-type">
@@ -125,6 +154,28 @@
     <div id="m-msg" class="m-msg" hidden></div>
     <div id="m-timer" class="g-timer" hidden></div>
 
+    <!-- 頭の角度ドリル：お題・答え合わせ・おわり -->
+    <div id="d-intro" class="d-intro" hidden>
+      <b>頭の角度ドリル</b>
+      <p>ランダムな向きの頭を、決めた時間で描きます。時間になったら、その向きのガイドが出るので、描いた頭に重ねて答え合わせをします。</p>
+      <p class="muted">SAI2の上に重ねて「透過」にすると、この窓の上から描けます。時間になると透過は自動で外れます。</p>
+    </div>
+    <div id="d-prompt" class="d-prompt" hidden>
+      <svg id="d-mini" class="d-mini" viewBox="0 0 120 120"></svg>
+      <div id="d-words" class="d-words"></div>
+      <div class="d-ctl"><span id="d-time" class="d-time"></span><button id="d-drawn" class="small primary">描けた</button></div>
+    </div>
+    <div id="d-check" class="rec-panel d-check" hidden>
+      <div class="rec-head"><b>答え合わせ</b><span id="d-check-words" class="d-check-words"></span><span class="d-spacer"></span><button id="d-fold" class="small ghost" title="パネルを小さくして、ガイドと絵を見やすくする">たたむ</button></div>
+      <div class="rec-info d-more">赤いガイドをドラッグして、描いた頭の丸に合わせます（ホイールで大きさ）。顔の中心線と目の高さの線を、描いた顔と見比べてください。</div>
+      <div class="rec-recall"><span class="rec-q">どうだった？</span><span id="d-scores"></span></div>
+      <div class="rec-q d-more">ずれていたところ <span class="muted">（いくつでも）</span></div>
+      <div id="d-tags" class="d-tags d-more"></div>
+      <div id="d-tip" class="d-tip d-more"></div>
+      <div class="rec-foot"><span id="d-msg" class="muted"></span><button id="d-next" class="primary">次へ</button></div>
+    </div>
+    <div id="d-done" class="g-done" hidden></div>
+
     <!-- ずれの記録 -->
     <div id="rec-panel" class="rec-panel" hidden>
       <div class="rec-head">
@@ -153,6 +204,7 @@
   <div id="toast" class="toast" hidden></div>
 
   <script src="guide.js"></script>
+  <script src="headdrill.js"></script>
   <script src="study.js"></script>
   <script src="reference.js"></script>
 </body>

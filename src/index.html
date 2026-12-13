@@ -109,6 +109,7 @@
               <button class="small" data-action="ref-open" data-mode="gesture">ジェスチャー</button>
               <button class="small" data-action="ref-open" data-mode="guide" data-guide="head">頭の十字線</button>
               <button class="small" data-action="ref-open" data-mode="guide" data-guide="box">箱のガイド</button>
+              <button class="small" data-action="ref-open" data-mode="drill" title="ランダムな向きの頭を描いて、ガイドを重ねて答え合わせ">頭の角度ドリル</button>
             </div>
             <button id="ref-through-off" class="small primary" data-action="ref-through-off" hidden>クリック透過を解除</button>
             <p class="note">「重ねる」→「透過」で、窓の上からでもSAI2に描けます。透過の切り替えは <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>O</kbd>、窓を隠す・出すは <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>H</kbd>。</p>
@@ -255,6 +256,10 @@
           <div id="study-list"></div>
         </div>
         <div class="card">
+          <h2>頭の角度ドリル</h2>
+          <div id="headdrill-stats"></div>
+        </div>
+        <div class="card">
           <h2>線・楕円のチェック（月ごと）</h2>
           <div data-ck-trend></div>
         </div>
@@ -371,6 +376,7 @@
   <script src="habit.js"></script>
   <script src="study.js"></script>
   <script src="fixed.js"></script>
+  <script src="headdrill.js"></script>
   <script src="backend.js"></script>
   <script src="inkcheck.js"></script>
   <script src="check.js"></script>
