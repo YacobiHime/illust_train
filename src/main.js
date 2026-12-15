@@ -38,7 +38,7 @@ const defaultState = () => ({
     weekly_target: 5, min_minutes: 2,
     reminder_on: false, reminder_time: '21:00', reminder_cue: '',
     sai2_exe: null, canvas_template: null, session_mini: false,
-    canvas_auto: true, canvas_size: 'a4l', canvas_dir: null,
+    canvas_auto: true, canvas_size: 'a4l', canvas_dir: null, auto_save: true,
     copy_dir: null, copy_group: '',
     fixed_seeded: false,
     plan_min: 30,
@@ -154,11 +154,10 @@ function warmupCandidates() {
   for (const f of WARMUP_FALLBACK) if (c.length < 2 && !c.includes(f)) c.push(f);
   return c;
 }
+/** ウォームアップを引く（今日の課題と同じ演習・同じ種類は避ける。plan.js） */
 function drawWarmup() {
-  const pool = warmupCandidates();
-  const picks = [];
-  while (picks.length < 2 && pool.length) picks.push(pool.splice(Math.floor(Math.random() * pool.length), 1)[0]);
-  today().warmup_picks = picks;
+  const task = currentExercise();
+  today().warmup_picks = Plan.pickWarmups(warmupCandidates(), task ? task.id : null);
   save();
 }
 
@@ -180,9 +179,10 @@ const defaultMode = () => (new Date().getDay() === 6 ? 'free' : 'normal'); // �
 /** 今日のメニューを作るための材料（plan.js の build に渡す） */
 function planInput() {
   const d = today();
-  if (!d.warmup_picks.length) drawWarmup();
   const l = currentLesson();
   const e = currentExercise();
+  // 課題が進んで、引いてあったウォームアップと同じ演習になったら引き直す
+  if (!d.warmup_picks.length || (e && d.warmup_picks.includes(e.id))) drawWarmup();
   const free = FREE_PLAN[new Date().getDay()];
   return {
     total: T.total,
@@ -292,6 +292,7 @@ function startPause() {
  */
 function finishPhase(byTime, lateMs = 0) {
   const p = T.phases[T.idx];
+  autoSave();
   const wasRunning = T.running;
   const tooLate = byTime && lateMs > LATE_LIMIT_MS;
   const credit = byTime && !tooLate;
@@ -584,6 +585,19 @@ async function startSession(mood) {
   if (S.settings.session_mini && !document.body.classList.contains('mini')) await toggleMini();
 }
 
+/** 区切りと終わりに、SAI2 で保存させる（Ctrl+S）。保存した絵は作品の画面に出る */
+let lastAutoSave = 0;
+function autoSave() {
+  if (!Backend.isTauri || !S.settings.auto_save || !S.settings.sai2_exe) return;
+  if (Date.now() - lastAutoSave < 5000) return; // 続けて押されたときは1回だけ
+  lastAutoSave = Date.now();
+  writeNow().then(() => Backend.saveSai2()).then((r) => {
+    if (r.saved) toast('SAI2 で保存しました（Ctrl+S）');
+    else if (r.reason === 'other_doc') toast('SAI2 で今日のキャンバス以外の絵を開いているので、自動では保存しませんでした');
+    else if (r.reason === 'other_app') toast('ほかのアプリを使っていたので、SAI2 の自動保存はしませんでした');
+  }).catch(() => {});
+}
+
 /** SAI2 を開いたあと：見つけた場所・作ったキャンバスのフォルダを覚えて、知らせる */
 async function afterSai2Start(r) {
   const msgs = [];
@@ -607,6 +621,7 @@ async function afterSai2Start(r) {
 
 /** 「今日はここまで」：タイマーを止めて、描いた後の気分と次の1枚を聞く */
 async function endToday() {
+  autoSave();
   stopRunning();
   doneDay = T.dayKey;
   resetTimer();
@@ -1479,6 +1494,7 @@ function renderPaths() {
   $('#canvas-dir').textContent = S.settings.canvas_dir || 'ピクチャ\\お絵描き練習（既定）';
   $('#set-canvas-auto').checked = S.settings.canvas_auto;
   $('#set-canvas-size').value = S.settings.canvas_size || 'a4l';
+  $('#set-auto-save').checked = S.settings.auto_save;
 }
 
 function onSettingsChange() {
@@ -1490,6 +1506,7 @@ function onSettingsChange() {
   s.auto_advance = $('#set-auto').checked;
   s.canvas_auto = $('#set-canvas-auto').checked;
   s.canvas_size = $('#set-canvas-size').value;
+  s.auto_save = $('#set-auto-save').checked;
   s.sound = $('#set-sound').checked;
   s.weekly_target = Habit.clampGoal($('#set-goal').value);
   const mm = parseInt($('#set-minmin').value, 10);

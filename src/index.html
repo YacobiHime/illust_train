@@ -134,7 +134,7 @@
             <button class="small" data-action="compare-first">最初の絵と比べる</button>
             <span id="gallery-count" class="muted"></span>
           </div>
-          <p class="note">SAI2の作業ファイル（.sai2）は保存したまま、「ファイル」メニューのエクスポート（書き出し）でPNGをこのフォルダに出してください。ファイル名に日付（例：<code>2026-12-11_箱.png</code>）を入れると、その日付で整理されます。日付が無いファイルは更新日時で並びます。紙に描いた課題は、スマホで撮ってJPGで入れても並びます（iPhoneのHEIC形式は表示できないのでJPGで）。</p>
+          <p class="note">「始める」で開く毎日のキャンバス（<code>oekaki_日付.psd</code>）は、メニューの区切りと「今日はここまで」で自動で保存され、そのままここに並びます（何も描いていない日は出ません）。ほかの絵は、PSD・PNG・JPG でこのフォルダに保存すれば並びます（.sai2 は読めないので、PSD か PNG で）。ファイル名に日付（例：<code>2026-12-11_箱.png</code>）を入れると、その日付で整理されます。日付が無いファイルは更新日時で並びます。紙に描いた課題は、スマホで撮ってJPGで入れても並びます（iPhoneのHEIC形式は表示できないのでJPGで）。</p>
         </div>
         <div id="fixed-card" class="card fixed-card"></div>
         <div id="compare" class="card compare" hidden></div>
@@ -299,6 +299,7 @@
             <button class="small ghost" data-action="reset-canvas-dir">既定に戻す</button>
           </div>
           <p class="note">毎日「oekaki_日付.psd」を作って開きます（同じ日は同じファイル）。SAI2 で「名前を付けて保存」で .sai2 にした日は、そちらを開きます。PNG を同じフォルダへ書き出すと、作品の画面に日付ごとに並びます（作品の画面のフォルダが未設定なら、このフォルダにします）。</p>
+          <label class="check"><input type="checkbox" id="set-auto-save"> メニューの区切りと「今日はここまで」で、SAI2 に保存させる（Ctrl+S を送る。SAI2 かこのアプリを使っているときだけ。今日のキャンバス以外の絵を開いているときはしない）</label>
           <button class="small" data-action="try-sai2">今日のキャンバスで SAI2 を開いてみる</button>
           <div class="folder-row">
             <span class="muted">自分で作ったひな形（あればこちらを使う）：</span>

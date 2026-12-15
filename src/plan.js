@@ -36,6 +36,40 @@ const Plan = (() => {
     return Number.isFinite(v) && v >= 1 ? Math.min(240, v) : DEFAULT_MIN;
   };
 
+  /** 演習の種類。課題と同じ種類のウォームアップは、内容が被る */
+  const GROUP = {
+    'l1-superimposed': 'line', 'l1-ghosted-lines': 'line', 'l1-ghosted-planes': 'line',
+    'l1-ellipse-tables': 'ellipse', 'l1-ellipses-in-planes': 'ellipse', 'l1-funnels': 'ellipse',
+    'l1-plotted': 'box', 'l1-rough': 'box', 'l1-rotated': 'box', 'l1-organic': 'box', 'c250-boxes': 'box',
+    'l2-arrows': 'form', 'l2-sausage': 'form',
+    'l3-leaves': 'plant', 'l3-branches': 'plant',
+  };
+  const groupOf = (id) => GROUP[id] || String(id).split('-')[0];
+
+  /**
+   * ウォームアップを選ぶ（n 個）。課題と同じ演習は選ばない。
+   * 課題と同じ種類（線・楕円・箱…）も、ほかに候補があれば選ばない。選ぶものどうしも、できれば違う種類にする。
+   * candidates … 候補の演習の id、taskId … 今日の課題の演習の id（無ければ null）、rand … 0〜1 の乱数
+   */
+  function pickWarmups(candidates, taskId, rand = Math.random, n = 2) {
+    const pool = [...new Set(candidates)].filter((id) => id !== taskId);
+    const tg = taskId ? groupOf(taskId) : null;
+    const picks = [];
+    while (picks.length < n && pool.length) {
+      const used = new Set(picks.map(groupOf));
+      const tiers = [
+        pool.filter((id) => groupOf(id) !== tg && !used.has(groupOf(id))),
+        pool.filter((id) => groupOf(id) !== tg),
+        pool,
+      ];
+      const tier = tiers.find((t) => t.length);
+      const id = tier[Math.min(tier.length - 1, Math.floor(rand() * tier.length))];
+      picks.push(id);
+      pool.splice(pool.indexOf(id), 1);
+    }
+    return picks;
+  }
+
   /** 2つに分ける（多い方を先に） */
   const halves = (n) => [Math.ceil(n / 2), Math.floor(n / 2)];
 
@@ -125,7 +159,7 @@ const Plan = (() => {
 
   const totalOf = (items) => items.reduce((a, it) => a + it.min, 0);
 
-  return { MINUTES, DEFAULT_MIN, SPLIT, split, clampMin, build, totalOf };
+  return { MINUTES, DEFAULT_MIN, SPLIT, split, clampMin, build, totalOf, pickWarmups, groupOf };
 })();
 
 if (typeof module !== 'undefined') module.exports = Plan;

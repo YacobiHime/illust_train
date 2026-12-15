@@ -170,6 +170,42 @@ pub fn start(settings: &Settings, date: &str) -> StartResult {
     r
 }
 
+#[derive(Serialize, Debug, Default, PartialEq)]
+pub struct SaveResult {
+    /// SAI2 に Ctrl+S を送った
+    pub saved: bool,
+    /// 送らなかったわけ：not_set / not_running / no_window / other_app（ほかのアプリを使っている）/
+    /// other_doc（今日のキャンバスではない絵を開いている）/ focus_failed
+    pub reason: String,
+}
+
+/// SAI2 の窓の名前から、Ctrl+S を送ってよいか決める。
+/// 今日のキャンバス（oekaki_…）なら送る。ほかのファイル名が見えていれば送らない
+/// （ユーザーが別の絵を開いているときに、勝手に上書き保存しないため）。名前が分からなければ送る
+pub fn title_allows_save(title: &str) -> bool {
+    let t = title.to_lowercase();
+    if t.contains("oekaki_") {
+        return true;
+    }
+    ![".sai2", ".sai", ".psd", ".png", ".jpg", ".jpeg", ".bmp", ".tga", ".webp"].iter().any(|e| t.contains(e))
+}
+
+/// SAI2 に保存させる（Ctrl+S を送る）。描いているところ（SAI2 が手前）か、このアプリが手前のときだけ。
+/// このアプリが手前だったときは、送ったあとにこのアプリを手前に戻す
+pub fn request_save(settings: &Settings) -> SaveResult {
+    let Some(exe) = non_empty(&settings.sai2_exe) else {
+        return SaveResult { saved: false, reason: "not_set".into() };
+    };
+    let exe_name = Path::new(exe).file_name().and_then(|n| n.to_str()).unwrap_or("sai2.exe");
+    let Some(pid) = win::find_process(exe_name) else {
+        return SaveResult { saved: false, reason: "not_running".into() };
+    };
+    match win::send_save(pid, title_allows_save) {
+        Ok(()) => SaveResult { saved: true, reason: String::new() },
+        Err(reason) => SaveResult { saved: false, reason: reason.into() },
+    }
+}
+
 /// よくある場所から sai2.exe を探す。いくつかあれば、更新日時が新しいもの。
 /// （C:\Tools\sai2-…\sai2.exe のように、名前に「sai」を含むフォルダの中を見る）
 pub fn detect() -> Option<String> {
@@ -232,9 +268,13 @@ mod win {
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
     };
+    use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VK_CONTROL, VK_MENU,
+    };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        EnumWindows, GetWindow, GetWindowTextLengthW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
-        SetForegroundWindow, ShowWindowAsync, GW_OWNER, SW_RESTORE,
+        EnumWindows, GetForegroundWindow, GetWindow, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
+        IsIconic, IsWindowVisible, SetForegroundWindow, ShowWindowAsync, GW_OWNER, SW_RESTORE,
     };
 
     /// 実行ファイル名（大文字小文字は区別しない）で動いているプロセスを探す
@@ -283,6 +323,85 @@ mod win {
         1
     }
 
+    fn main_window(pid: u32) -> HWND {
+        let mut s = Search { pid, hwnd: std::ptr::null_mut() };
+        unsafe {
+            EnumWindows(Some(each), &mut s as *mut Search as LPARAM);
+        }
+        s.hwnd
+    }
+    fn pid_of(hwnd: HWND) -> u32 {
+        let mut pid = 0u32;
+        if !hwnd.is_null() {
+            unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+        }
+        pid
+    }
+    fn title_of(hwnd: HWND) -> String {
+        let mut buf = [0u16; 512];
+        let n = unsafe { GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
+        String::from_utf16_lossy(&buf[..n.max(0) as usize])
+    }
+    fn key(vk: u16, up: bool) -> INPUT {
+        INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT { wVk: vk, wScan: 0, dwFlags: if up { KEYEVENTF_KEYUP } else { 0 }, time: 0, dwExtraInfo: 0 },
+            },
+        }
+    }
+    fn send(keys: &[INPUT]) {
+        unsafe { SendInput(keys.len() as u32, keys.as_ptr(), std::mem::size_of::<INPUT>() as i32) };
+    }
+
+    /// SAI2（pid）に Ctrl+S を送る。allow … 窓の名前を見て、送ってよいか
+    pub fn send_save(pid: u32, allow: fn(&str) -> bool) -> Result<(), &'static str> {
+        let hwnd = main_window(pid);
+        if hwnd.is_null() {
+            return Err("no_window");
+        }
+        if !allow(&title_of(hwnd)) {
+            return Err("other_doc");
+        }
+        let fg = unsafe { GetForegroundWindow() };
+        let fg_pid = pid_of(fg);
+        let ours = unsafe { GetCurrentProcessId() };
+        let mut back: HWND = std::ptr::null_mut();
+        if fg_pid != pid {
+            // ほかのアプリを使っているときは、手前を奪わない
+            if fg_pid != ours {
+                return Err("other_app");
+            }
+            back = fg;
+            unsafe {
+                if IsIconic(hwnd) != 0 {
+                    ShowWindowAsync(hwnd, SW_RESTORE);
+                }
+                SetForegroundWindow(hwnd);
+            }
+            let mut ok = false;
+            for _ in 0..15 {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                if pid_of(unsafe { GetForegroundWindow() }) == pid {
+                    ok = true;
+                    break;
+                }
+            }
+            if !ok {
+                return Err("focus_failed");
+            }
+        }
+        let s = b'S' as u16;
+        send(&[key(VK_CONTROL, false), key(s, false), key(s, true), key(VK_CONTROL, true)]);
+        if !back.is_null() {
+            // SAI2 が受け取ってから、このアプリを手前に戻す（Alt を一度押すと、手前に戻すのを許される）
+            std::thread::sleep(std::time::Duration::from_millis(350));
+            send(&[key(VK_MENU, false), key(VK_MENU, true)]);
+            unsafe { SetForegroundWindow(back) };
+        }
+        Ok(())
+    }
+
     /// そのプロセスのメインの窓を前に出す（最小化されていれば元に戻す）
     pub fn focus_process(pid: u32) -> bool {
         let mut s = Search { pid, hwnd: std::ptr::null_mut() };
@@ -307,6 +426,9 @@ mod win {
     }
     pub fn focus_process(_pid: u32) -> bool {
         false
+    }
+    pub fn send_save(_pid: u32, _allow: fn(&str) -> bool) -> Result<(), &'static str> {
+        Err("no_window")
     }
 }
 
@@ -357,6 +479,16 @@ mod tests {
         fs::write(d.join("oekaki_2026-12-15.sai2"), b"sai2").unwrap();
         assert_eq!(prepare_blank(&d, "fhd", "2026-12-15").unwrap(), (d.join("oekaki_2026-12-15.sai2"), false));
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn saves_only_todays_canvas_or_unknown_title() {
+        assert!(title_allows_save("PaintTool SAI Ver.2 - oekaki_2026-12-16.psd"));
+        assert!(title_allows_save("PaintTool SAI Ver.2 (64bit)"));
+        assert!(!title_allows_save("PaintTool SAI Ver.2 - 依頼の絵.sai2"));
+        assert!(!title_allows_save("PaintTool SAI2 - illust.PSD"));
+        // 場所が未設定なら何もしない
+        assert_eq!(request_save(&Settings::default()).reason, "not_set");
     }
 
     #[test]

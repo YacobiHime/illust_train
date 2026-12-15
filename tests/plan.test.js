@@ -66,3 +66,22 @@ test('分数の取り扱い', () => {
   assert.deepStrictEqual(Plan.split(15), [2, 5, 8]);
   assert.deepStrictEqual(Plan.split(90), [10, 35, 45]);
 });
+
+test('ウォームアップは課題と同じ演習を選ばず、ほかに候補があれば同じ種類も避ける', () => {
+  const seq = (...v) => { let i = 0; return () => v[i++ % v.length]; };
+  // 何も終えていない：候補は重ね線とゴースティング線。課題が重ね線なら、ゴースティング線だけ
+  assert.deepStrictEqual(Plan.pickWarmups(['l1-superimposed', 'l1-ghosted-lines'], 'l1-superimposed'), ['l1-ghosted-lines']);
+  // 課題が楕円なら、楕円のウォームアップは選ばない（線と箱を1つずつ）
+  const done = ['l1-superimposed', 'l1-ghosted-lines', 'l1-ghosted-planes', 'l1-ellipse-tables', 'l1-ellipses-in-planes', 'l1-rough'];
+  for (let k = 0; k < 20; k++) {
+    const p = Plan.pickWarmups(done, 'l1-funnels', seq((k * 0.37) % 1, (k * 0.61) % 1));
+    assert.strictEqual(p.length, 2);
+    assert.ok(p.every((id) => Plan.groupOf(id) !== 'ellipse'), p.join());
+    assert.notStrictEqual(Plan.groupOf(p[0]), Plan.groupOf(p[1]), '2つは違う種類');
+  }
+  // 課題と同じ種類しか無ければ、同じ演習以外から選ぶ
+  assert.deepStrictEqual(Plan.pickWarmups(['l1-superimposed', 'l1-ghosted-lines', 'l1-ghosted-planes'], 'l1-ghosted-planes', () => 0).sort(), ['l1-ghosted-lines', 'l1-superimposed']);
+  // 課題が無い（全部終えた）ときは、ふつうに2つ
+  assert.strictEqual(Plan.pickWarmups(done, null).length, 2);
+  assert.deepStrictEqual(Plan.pickWarmups([], 'l1-funnels'), []);
+});

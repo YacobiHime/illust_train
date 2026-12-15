@@ -102,6 +102,7 @@ const Backend = (() => {
       // ---- 続けるための仕組み ----
       /** SAI2 を開く（もう起動していれば前に出す）→ { launched, running, focused, file, notes } */
       startDrawing: () => T.core.invoke('start_drawing'),
+      saveSai2: () => T.core.invoke('save_sai2'),
       detectSai2: () => T.core.invoke('detect_sai2'),
       pickFile: async (title, name, extensions) => {
         const r = await T.dialog.open({ multiple: false, directory: false, title, filters: [{ name, extensions }] });
@@ -157,6 +158,7 @@ const Backend = (() => {
     allowFile: async () => { throw new Error('アプリ版でだけ表示できます'); },
     readImage: async () => { throw new Error('ブラウザでは「画像を開く」で選んでください'); },
     startDrawing: async () => ({ launched: false, running: false, focused: false, file: null, notes: [] }),
+    saveSai2: async () => ({ saved: false, reason: 'not_set' }),
     detectSai2: async () => null,
     pickFile: async () => null,
     setSessionRunning: async () => {},

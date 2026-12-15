@@ -96,6 +96,8 @@ pub struct Settings {
     pub canvas_size: String,
     /// 白紙のキャンバスを作るフォルダ。無ければ ピクチャ\お絵描き練習
     pub canvas_dir: Option<String>,
+    /// メニューの区切りと「今日はここまで」で、SAI2 に保存させる（Ctrl+S）
+    pub auto_save: bool,
 }
 
 impl Default for Settings {
@@ -124,6 +126,7 @@ impl Default for Settings {
             canvas_auto: true,
             canvas_size: "a4l".into(),
             canvas_dir: None,
+            auto_save: true,
         }
     }
 }

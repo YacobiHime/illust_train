@@ -132,9 +132,385 @@ pub fn blank(width: u32, height: u32, dpi: u32) -> Vec<u8> {
     f
 }
 
+// ---------------------------------------------------------------------------
+// 読む：SAI2 などで保存した PSD を、作品の画面に出すための RGB の絵にする
+
+/// 読んだ絵（RGB、1画素3バイト、左上から）
+#[derive(Debug, Clone, PartialEq)]
+pub struct Rgb {
+    pub w: u32,
+    pub h: u32,
+    pub px: Vec<u8>,
+}
+
+impl Rgb {
+    /// ほとんど白だけ（何も描いていない）か
+    pub fn is_blank(&self) -> bool {
+        self.px.iter().all(|&v| v >= 245)
+    }
+    /// 全部同じ色か（統合画像が空のまま保存されている PSD を見分ける）
+    fn is_uniform(&self) -> bool {
+        self.px.chunks(3).all(|c| c == &self.px[0..3])
+    }
+    /// 長い辺が max 以下になるよう縮める（画素の平均）
+    pub fn shrink(&self, max: u32) -> Rgb {
+        let long = self.w.max(self.h);
+        if long <= max || max == 0 {
+            return self.clone();
+        }
+        let k = long.div_ceil(max) as usize;
+        let (w, h) = (self.w as usize, self.h as usize);
+        let (nw, nh) = (w.div_ceil(k), h.div_ceil(k));
+        let mut px = vec![0u8; nw * nh * 3];
+        for ny in 0..nh {
+            for nx in 0..nw {
+                let mut sum = [0u32; 3];
+                let mut n = 0u32;
+                for y in ny * k..((ny + 1) * k).min(h) {
+                    for x in nx * k..((nx + 1) * k).min(w) {
+                        let i = (y * w + x) * 3;
+                        sum[0] += self.px[i] as u32;
+                        sum[1] += self.px[i + 1] as u32;
+                        sum[2] += self.px[i + 2] as u32;
+                        n += 1;
+                    }
+                }
+                let o = (ny * nw + nx) * 3;
+                for c in 0..3 {
+                    px[o + c] = (sum[c] / n.max(1)) as u8;
+                }
+            }
+        }
+        Rgb { w: nw as u32, h: nh as u32, px }
+    }
+}
+
+struct Rd<'a> {
+    b: &'a [u8],
+    i: usize,
+}
+impl<'a> Rd<'a> {
+    fn take(&mut self, n: usize) -> Result<&'a [u8], String> {
+        if self.i + n > self.b.len() {
+            return Err("PSD が途中で切れています（保存中かもしれません）".into());
+        }
+        let s = &self.b[self.i..self.i + n];
+        self.i += n;
+        Ok(s)
+    }
+    fn u8(&mut self) -> Result<u8, String> {
+        Ok(self.take(1)?[0])
+    }
+    fn u16(&mut self) -> Result<u16, String> {
+        let s = self.take(2)?;
+        Ok(u16::from_be_bytes([s[0], s[1]]))
+    }
+    fn u32(&mut self) -> Result<u32, String> {
+        let s = self.take(4)?;
+        Ok(u32::from_be_bytes([s[0], s[1], s[2], s[3]]))
+    }
+    fn i32(&mut self) -> Result<i32, String> {
+        Ok(self.u32()? as i32)
+    }
+}
+
+/// PackBits の1行を、w バイトに戻す
+fn unpack_row(src: &[u8], w: usize, out: &mut Vec<u8>) {
+    let start = out.len();
+    let mut i = 0;
+    while i < src.len() && out.len() - start < w {
+        let h = src[i] as i8;
+        i += 1;
+        if h >= 0 {
+            let n = (h as usize + 1).min(src.len().saturating_sub(i));
+            out.extend_from_slice(&src[i..i + n]);
+            i += n;
+        } else if h != -128 && i < src.len() {
+            out.extend(std::iter::repeat_n(src[i], (1 - h as isize) as usize));
+            i += 1;
+        }
+    }
+    out.resize(start + w, 0);
+}
+
+/// チャンネルの画素（w×h）。data は圧縮の種類から。zip（2・3）は読めないので None
+fn read_channel(data: &[u8], w: usize, h: usize) -> Option<Vec<u8>> {
+    if data.len() < 2 {
+        return None;
+    }
+    let comp = u16::from_be_bytes([data[0], data[1]]);
+    let body = &data[2..];
+    match comp {
+        0 => {
+            let mut v = body.get(..w * h)?.to_vec();
+            v.resize(w * h, 0);
+            Some(v)
+        }
+        1 => {
+            let table = body.get(..h * 2)?;
+            let mut p = h * 2;
+            let mut out = Vec::with_capacity(w * h);
+            for r in 0..h {
+                let n = u16::from_be_bytes([table[r * 2], table[r * 2 + 1]]) as usize;
+                let row = body.get(p..p + n)?;
+                unpack_row(row, w, &mut out);
+                p += n;
+            }
+            Some(out)
+        }
+        _ => None,
+    }
+}
+
+struct Layer {
+    top: i32,
+    left: i32,
+    bottom: i32,
+    right: i32,
+    chans: Vec<(i16, usize)>,
+    opacity: u8,
+    hidden: bool,
+}
+
+/// レイヤーを下から順に重ねる（白い紙の上に、通常の合成で）。レイヤーが無い・読めないときは None
+fn composite_layers(sec: &[u8], w: usize, h: usize, gray: bool) -> Result<Option<Rgb>, String> {
+    let mut r = Rd { b: sec, i: 0 };
+    let li_len = r.u32()? as usize;
+    if li_len == 0 {
+        return Ok(None);
+    }
+    let count = (r.u16()? as i16).unsigned_abs() as usize;
+    let mut layers = Vec::with_capacity(count);
+    for _ in 0..count {
+        let (top, left, bottom, right) = (r.i32()?, r.i32()?, r.i32()?, r.i32()?);
+        let nch = r.u16()? as usize;
+        let mut chans = Vec::with_capacity(nch);
+        for _ in 0..nch {
+            let id = r.u16()? as i16;
+            let len = r.u32()? as usize;
+            chans.push((id, len));
+        }
+        r.take(8)?; // 8BIM と合成の種類（どれも通常として重ねる）
+        let opacity = r.u8()?;
+        r.u8()?; // クリッピング
+        let flags = r.u8()?;
+        r.u8()?;
+        let extra = r.u32()? as usize;
+        r.take(extra)?;
+        layers.push(Layer { top, left, bottom, right, chans, opacity, hidden: flags & 2 != 0 });
+    }
+    let mut px = vec![255u8; w * h * 3];
+    let mut drew = false;
+    for l in &layers {
+        let (lw, lh) = ((l.right - l.left).max(0) as usize, (l.bottom - l.top).max(0) as usize);
+        let mut data: Vec<(i16, Option<Vec<u8>>)> = Vec::new();
+        for &(id, len) in &l.chans {
+            let bytes = r.take(len)?;
+            let use_it = !l.hidden && lw > 0 && lh > 0 && (-1..=2).contains(&id);
+            data.push((id, if use_it { read_channel(bytes, lw, lh) } else { None }));
+        }
+        if l.hidden || lw == 0 || lh == 0 || l.opacity == 0 {
+            continue;
+        }
+        let get = |id: i16| data.iter().find(|(i, _)| *i == id).and_then(|(_, v)| v.as_ref());
+        let (Some(c0), alpha) = (get(0), get(-1)) else { continue };
+        let (c1, c2) = if gray { (c0, c0) } else { match (get(1), get(2)) { (Some(a), Some(b)) => (a, b), _ => continue } };
+        drew = true;
+        let op = l.opacity as u32;
+        for y in 0..lh {
+            let cy = l.top as i64 + y as i64;
+            if cy < 0 || cy >= h as i64 {
+                continue;
+            }
+            for x in 0..lw {
+                let cx = l.left as i64 + x as i64;
+                if cx < 0 || cx >= w as i64 {
+                    continue;
+                }
+                let s = y * lw + x;
+                let a = alpha.map(|v| v[s] as u32).unwrap_or(255) * op / 255;
+                if a == 0 {
+                    continue;
+                }
+                let d = (cy as usize * w + cx as usize) * 3;
+                for (k, ch) in [c0, c1, c2].iter().enumerate() {
+                    px[d + k] = ((px[d + k] as u32 * (255 - a) + ch[s] as u32 * a + 127) / 255) as u8;
+                }
+            }
+        }
+    }
+    Ok(if drew { Some(Rgb { w: w as u32, h: h as u32, px }) } else { None })
+}
+
+/// 統合した画像（ファイルの最後）
+fn merged(data: &[u8], w: usize, h: usize, channels: usize, gray: bool) -> Result<Rgb, String> {
+    let mut r = Rd { b: data, i: 0 };
+    let comp = r.u16()?;
+    let planes: Vec<Vec<u8>> = match comp {
+        0 => (0..channels.min(3)).map(|_| r.take(w * h).map(|s| s.to_vec())).collect::<Result<_, _>>()?,
+        1 => {
+            let table = r.take(channels * h * 2)?;
+            let mut out = Vec::new();
+            for c in 0..channels.min(3) {
+                let mut plane = Vec::with_capacity(w * h);
+                for row in 0..h {
+                    let k = c * h + row;
+                    let n = u16::from_be_bytes([table[k * 2], table[k * 2 + 1]]) as usize;
+                    unpack_row(r.take(n)?, w, &mut plane);
+                }
+                out.push(plane);
+            }
+            out
+        }
+        _ => return Err("この圧縮の PSD は読めません".into()),
+    };
+    let pick = |c: usize| if gray || planes.len() < 3 { &planes[0] } else { &planes[c] };
+    let mut px = Vec::with_capacity(w * h * 3);
+    for i in 0..w * h {
+        px.extend_from_slice(&[pick(0)[i], pick(1)[i], pick(2)[i]]);
+    }
+    Ok(Rgb { w: w as u32, h: h as u32, px })
+}
+
+/// PSD を読んで RGB の絵にする。統合画像があればそれを、空（一色）ならレイヤーを重ねて作る
+pub fn decode(bytes: &[u8]) -> Result<Rgb, String> {
+    let mut r = Rd { b: bytes, i: 0 };
+    if r.take(4)? != b"8BPS" {
+        return Err("PSD ではありません".into());
+    }
+    if r.u16()? != 1 {
+        return Err("大きな PSD（PSB）は読めません".into());
+    }
+    r.take(6)?;
+    let channels = r.u16()? as usize;
+    let h = r.u32()? as usize;
+    let w = r.u32()? as usize;
+    let depth = r.u16()?;
+    let mode = r.u16()?;
+    if depth != 8 || !(mode == 3 || mode == 1) || w == 0 || h == 0 || w > 30000 || h > 30000 {
+        return Err("8ビットの RGB・グレーの PSD だけ読めます".into());
+    }
+    let gray = mode == 1;
+    let n = r.u32()? as usize;
+    r.take(n)?;
+    let n = r.u32()? as usize;
+    r.take(n)?;
+    let lm_len = r.u32()? as usize;
+    let lm = r.take(lm_len)?;
+    let rest = &bytes[r.i..];
+    let flat = merged(rest, w, h, channels, gray);
+    if let Ok(img) = &flat {
+        if !img.is_uniform() {
+            return flat;
+        }
+    }
+    if lm_len > 0 {
+        if let Ok(Some(img)) = composite_layers(lm, w, h, gray) {
+            return Ok(img);
+        }
+    }
+    flat
+}
+
+/// RGB の絵を PNG にする
+pub fn to_png(img: &Rgb) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    {
+        let mut enc = png::Encoder::new(&mut out, img.w, img.h);
+        enc.set_color(png::ColorType::Rgb);
+        enc.set_depth(png::BitDepth::Eight);
+        let mut wr = enc.write_header().map_err(|e| e.to_string())?;
+        wr.write_image_data(&img.px).map_err(|e| e.to_string())?;
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// テスト用：レイヤー1枚（生の画素・圧縮なし）と、白い統合画像の PSD
+    fn psd_with_layer(w: u32, h: u32, rect: (i32, i32, i32, i32), rgb: [u8; 3], alpha: u8, opacity: u8, flags: u8) -> Vec<u8> {
+        let mut f = Vec::new();
+        f.extend_from_slice(b"8BPS");
+        f.extend_from_slice(&1u16.to_be_bytes());
+        f.extend_from_slice(&[0; 6]);
+        f.extend_from_slice(&3u16.to_be_bytes());
+        f.extend_from_slice(&h.to_be_bytes());
+        f.extend_from_slice(&w.to_be_bytes());
+        f.extend_from_slice(&8u16.to_be_bytes());
+        f.extend_from_slice(&3u16.to_be_bytes());
+        f.extend_from_slice(&0u32.to_be_bytes());
+        f.extend_from_slice(&0u32.to_be_bytes());
+        let (t, l, b, r) = rect;
+        let n = ((b - t) * (r - l)) as usize;
+        let mut info = Vec::new();
+        info.extend_from_slice(&1i16.to_be_bytes());
+        for v in [t, l, b, r] {
+            info.extend_from_slice(&v.to_be_bytes());
+        }
+        info.extend_from_slice(&4u16.to_be_bytes());
+        for id in [-1i16, 0, 1, 2] {
+            info.extend_from_slice(&id.to_be_bytes());
+            info.extend_from_slice(&((2 + n) as u32).to_be_bytes());
+        }
+        info.extend_from_slice(b"8BIMnorm");
+        info.extend_from_slice(&[opacity, 0, flags, 0]);
+        info.extend_from_slice(&12u32.to_be_bytes());
+        info.extend_from_slice(&0u32.to_be_bytes());
+        info.extend_from_slice(&0u32.to_be_bytes());
+        info.extend_from_slice(&[1, b'a', 0, 0]);
+        for v in [alpha, rgb[0], rgb[1], rgb[2]] {
+            info.extend_from_slice(&0u16.to_be_bytes());
+            info.extend(std::iter::repeat_n(v, n));
+        }
+        while info.len() % 2 != 0 {
+            info.push(0);
+        }
+        f.extend_from_slice(&((4 + info.len() + 4) as u32).to_be_bytes());
+        f.extend_from_slice(&(info.len() as u32).to_be_bytes());
+        f.extend_from_slice(&info);
+        f.extend_from_slice(&0u32.to_be_bytes());
+        f.extend_from_slice(&0u16.to_be_bytes());
+        f.extend(std::iter::repeat_n(255u8, (w * h * 3) as usize));
+        f
+    }
+
+    #[test]
+    fn blank_reads_back_as_blank() {
+        let img = decode(&blank(130, 7, 350)).unwrap();
+        assert_eq!((img.w, img.h), (130, 7));
+        assert!(img.is_blank());
+    }
+
+    #[test]
+    fn white_merged_image_falls_back_to_layers() {
+        // 4×3 の絵の、(1,1) から 2×1 に黒（不透明度 100%）
+        let img = decode(&psd_with_layer(4, 3, (1, 1, 2, 3), [0, 0, 0], 255, 255, 0)).unwrap();
+        assert!(!img.is_blank());
+        let at = |x: usize, y: usize| img.px[(y * 4 + x) * 3];
+        assert_eq!((at(1, 1), at(2, 1), at(0, 1), at(3, 1), at(1, 0)), (0, 0, 255, 255, 255));
+        // 不透明度 50% なら灰色
+        let img = decode(&psd_with_layer(4, 3, (0, 0, 3, 4), [0, 0, 0], 255, 128, 0)).unwrap();
+        assert!((126..=128).contains(&img.px[0]));
+        // 隠したレイヤーは重ねない
+        assert!(decode(&psd_with_layer(4, 3, (0, 0, 3, 4), [0, 0, 0], 255, 255, 2)).unwrap().is_blank());
+        // はみ出したレイヤーも落ちない
+        assert!(!decode(&psd_with_layer(4, 3, (-2, -2, 2, 2), [10, 20, 30], 255, 255, 0)).unwrap().is_blank());
+    }
+
+    #[test]
+    fn shrink_and_encode_png() {
+        let img = Rgb { w: 10, h: 4, px: (0..120).map(|i| (i * 2) as u8).collect() };
+        let s = img.shrink(5);
+        assert_eq!((s.w, s.h), (5, 2));
+        let png = to_png(&s).unwrap();
+        assert_eq!(&png[1..4], b"PNG");
+        // 切れた PSD・違うファイルは、落ちずに Err
+        let b = blank(50, 50, 72);
+        assert!(decode(&b[..b.len() / 2]).is_err() || decode(&b[..b.len() / 2]).unwrap().w == 50);
+        assert!(decode(b"hello").is_err());
+    }
 
     fn u16at(b: &[u8], i: usize) -> usize {
         u16::from_be_bytes([b[i], b[i + 1]]) as usize

@@ -28,20 +28,72 @@ pub struct Artwork {
     pub date_from_name: bool,
     /// 更新日時（ミリ秒）
     pub mtime: i64,
+    /// PSD から作った見本の画像のとき、もとの PSD のパス（path は見本の PNG）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
 }
 
+/// 画像だけを探す（お手本・ジェスチャー用）
 pub fn scan(dir: &str) -> Result<Vec<Artwork>, String> {
+    scan_with(dir, None)
+}
+
+/// 作品用：画像に加えて、SAI2 で保存した PSD も見本の PNG にして並べる（previews … 見本を置くフォルダ）。
+/// 何も描いていない PSD（今日の白紙など）は並べない
+pub fn scan_with(dir: &str, previews: Option<&Path>) -> Result<Vec<Artwork>, String> {
     let root = PathBuf::from(dir);
     if !root.is_dir() {
         return Err(format!("フォルダが見つかりません: {dir}"));
     }
     let mut out = Vec::new();
-    walk(&root, &root, 0, &mut out);
+    walk(&root, &root, 0, previews, &mut out);
     out.sort_by(|a, b| b.date.cmp(&a.date).then(b.mtime.cmp(&a.mtime)));
     Ok(out)
 }
 
-fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Vec<Artwork>) {
+/// 見本の大きさ（長い辺）
+const PREVIEW_MAX: u32 = 1600;
+
+/// PSD の見本の PNG を作る（もうあればそれを使う）。描いていない・読めないときは None
+fn psd_preview(path: &Path, len: u64, mtime: i64, dir: &Path) -> Option<PathBuf> {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    path.to_string_lossy().to_lowercase().hash(&mut h);
+    let id = format!("{:016x}", h.finish());
+    let key = format!("{id}-{mtime}-{len}");
+    let png = dir.join(format!("{key}.png"));
+    let blank = dir.join(format!("{key}.blank"));
+    if png.is_file() {
+        return Some(png);
+    }
+    if blank.is_file() {
+        return None;
+    }
+    // 保存の途中で読んでも、書き終わると大きさ・更新日時が変わるので、次に探すときに作り直される
+    let bytes = std::fs::read(path).ok()?;
+    let img = crate::psd::decode(&bytes).ok()?;
+    let _ = std::fs::create_dir_all(dir);
+    // 同じ PSD の古い見本は消す
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for e in entries.flatten() {
+            let n = e.file_name().to_string_lossy().to_string();
+            if n.starts_with(&id) && !n.starts_with(&key) {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+    if img.is_blank() {
+        let _ = std::fs::write(&blank, b"");
+        return None;
+    }
+    let data = crate::psd::to_png(&img.shrink(PREVIEW_MAX)).ok()?;
+    let tmp = dir.join(format!("{key}.tmp"));
+    std::fs::write(&tmp, data).ok()?;
+    std::fs::rename(&tmp, &png).ok()?;
+    Some(png)
+}
+
+fn walk(root: &Path, dir: &Path, depth: usize, previews: Option<&Path>, out: &mut Vec<Artwork>) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
         let path = entry.path();
@@ -52,7 +104,7 @@ fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Vec<Artwork>) {
         let Ok(meta) = entry.metadata() else { continue };
         if meta.is_dir() {
             if depth < MAX_DEPTH {
-                walk(root, &path, depth + 1, out);
+                walk(root, &path, depth + 1, previews, out);
             }
             continue;
         }
@@ -60,7 +112,8 @@ fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Vec<Artwork>) {
             .extension()
             .map(|e| e.to_string_lossy().to_lowercase())
             .unwrap_or_default();
-        if !IMAGE_EXTS.contains(&ext.as_str()) {
+        let is_psd = ext == "psd" && previews.is_some();
+        if !IMAGE_EXTS.contains(&ext.as_str()) && !is_psd {
             continue;
         }
         let modified = meta.modified().unwrap_or(SystemTime::now());
@@ -68,6 +121,13 @@ fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Vec<Artwork>) {
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_millis() as i64)
             .unwrap_or(0);
+        let mut source = None;
+        let mut shown = path.clone();
+        if is_psd {
+            let Some(png) = psd_preview(&path, meta.len(), mtime, previews.unwrap()) else { continue };
+            source = Some(path.to_string_lossy().to_string());
+            shown = png;
+        }
         let (date, from_name) = match date_from_name(&name) {
             Some(d) => (d, true),
             None => (DateTime::<Local>::from(modified).date_naive(), false),
@@ -78,11 +138,12 @@ fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Vec<Artwork>) {
             .to_string_lossy()
             .replace('\\', "/");
         out.push(Artwork {
-            path: path.to_string_lossy().to_string(),
+            path: shown.to_string_lossy().to_string(),
             rel,
             date: date.format("%Y-%m-%d").to_string(),
             date_from_name: from_name,
             mtime,
+            source,
         });
     }
 }
@@ -187,6 +248,47 @@ pub fn stop_watch(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn psd_shows_as_preview_but_blank_psd_does_not() {
+        let base = std::env::temp_dir().join(format!("oekaki-psd-scan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (dir, prev) = (base.join("art"), base.join("prev"));
+        std::fs::create_dir_all(&dir).unwrap();
+        // 白紙（描いていない）と、黒い点を打った PSD
+        let blank = crate::psd::blank(40, 30, 72);
+        std::fs::write(dir.join("oekaki_2026-12-15.psd"), &blank).unwrap();
+        let mut drawn = blank.clone();
+        let n = drawn.len();
+        // 統合画像は RLE。最後の行の最後のバイトを黒くするのは手間なので、生の画素（圧縮なし）に差し替える
+        let lm = {
+            let mut i = 26;
+            for _ in 0..2 {
+                let l = u32::from_be_bytes(drawn[i..i + 4].try_into().unwrap()) as usize;
+                i += 4 + l;
+            }
+            let l = u32::from_be_bytes(drawn[i..i + 4].try_into().unwrap()) as usize;
+            i + 4 + l
+        };
+        drawn.truncate(lm);
+        drawn.extend_from_slice(&0u16.to_be_bytes());
+        let mut px = vec![255u8; 40 * 30 * 3];
+        px[0] = 0;
+        drawn.extend_from_slice(&px);
+        assert!(drawn.len() != n);
+        std::fs::write(dir.join("oekaki_2026-12-16.psd"), &drawn).unwrap();
+        std::fs::write(dir.join("note.txt"), b"x").unwrap();
+        let items = scan_with(dir.to_str().unwrap(), Some(&prev)).unwrap();
+        assert_eq!(items.len(), 1, "{items:?}");
+        assert_eq!(items[0].rel, "oekaki_2026-12-16.psd");
+        assert_eq!(items[0].date, "2026-12-16");
+        assert!(items[0].path.ends_with(".png") && Path::new(&items[0].path).is_file());
+        assert!(items[0].source.as_deref().unwrap().ends_with("oekaki_2026-12-16.psd"));
+        // 2回目は作り直さない（同じ見本）／お手本用の scan には PSD は出ない
+        assert_eq!(scan_with(dir.to_str().unwrap(), Some(&prev)).unwrap()[0].path, items[0].path);
+        assert!(scan(dir.to_str().unwrap()).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn parses_dates_in_file_names() {

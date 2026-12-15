@@ -70,8 +70,14 @@ async fn set_watch_dir(app: AppHandle, dir: Option<String>) -> Result<(), String
 }
 
 #[tauri::command]
-async fn scan_artworks(dir: String) -> Result<Vec<Artwork>, String> {
-    tauri::async_runtime::spawn_blocking(move || artworks::scan(&dir))
+async fn scan_artworks(app: AppHandle, dir: String) -> Result<Vec<Artwork>, String> {
+    // SAI2 で保存した PSD は、見本の PNG にしてここに置く（作品の画面で見られるように）
+    let previews = app.path().app_cache_dir().ok().map(|d| d.join("psd-previews"));
+    if let Some(p) = &previews {
+        let _ = std::fs::create_dir_all(p);
+        let _ = app.asset_protocol_scope().allow_directory(p, false);
+    }
+    tauri::async_runtime::spawn_blocking(move || artworks::scan_with(&dir, previews.as_deref()))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -154,6 +160,16 @@ async fn start_drawing(app: AppHandle) -> Result<sai2::StartResult, String> {
     })
     .await
     .map_err(|e| e.to_string())
+}
+
+/// SAI2 に保存させる（Ctrl+S）。設定は最後に保存された記録から読む
+#[tauri::command]
+async fn save_sai2(app: AppHandle) -> Result<sai2::SaveResult, String> {
+    let hs = app.state::<HabitState>();
+    let settings = hs.state.lock().unwrap().as_ref().map(|s| s.settings.clone()).unwrap_or_default();
+    tauri::async_runtime::spawn_blocking(move || sai2::request_save(&settings))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -296,6 +312,7 @@ fn main() {
             scan_folder,
             read_image,
             start_drawing,
+            save_sai2,
             detect_sai2,
             set_session_running,
             tray_ok,
