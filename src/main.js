@@ -39,7 +39,7 @@ const defaultState = () => ({
     reminder_on: false, reminder_time: '21:00', reminder_cue: '',
     sai2_exe: null, canvas_template: null, session_mini: false,
     canvas_auto: true, canvas_size: 'a4l', canvas_dir: null, auto_save: true,
-    copy_dir: null, copy_group: '',
+    copy_dir: null, copy_group: '', copy_dirs: [], copy_sel: [],
     fixed_seeded: false,
     plan_min: 30,
   },
@@ -69,6 +69,12 @@ function normalize(s) {
     fixed_themes: Array.isArray(s.fixed_themes) ? s.fixed_themes : [],
     head_drills: Array.isArray(s.head_drills) ? s.head_drills : [],
   };
+  // 模写用フォルダ：前の1つだけの設定（copy_dir・copy_group）を、いくつでもの形に移す
+  const cf = Study.copyFolders(out.settings);
+  out.settings.copy_dirs = cf.dirs;
+  out.settings.copy_sel = cf.sel;
+  out.settings.copy_dir = null;
+  out.settings.copy_group = '';
   // 定点観測の最初のお題は1回だけ用意する（全部やめたり消したりしても、また足さない）
   if (!out.settings.fixed_seeded) {
     if (!out.fixed_themes.length) out.fixed_themes = Fixed.seed(dateKey());
@@ -697,7 +703,7 @@ function renderNow() {
     const plan = FREE_PLAN[new Date().getDay()];
     if (plan.title === '分析模写') {
       extra += `<ul class="copy-points">${COPY_POINTS.map((c) => `<li><b>${esc(c.artist)}</b>：${esc(c.points)}</li>`).join('')}</ul>`;
-      if (S.settings.copy_dir) btns.push('<button class="small" data-action="go-pick">模写する絵を選ぶ</button>');
+      if ((S.settings.copy_dirs || []).length) btns.push('<button class="small" data-action="go-pick">模写する絵を選ぶ</button>');
     }
     if (Backend.isTauri) {
       for (const t of plan.tools || []) {
@@ -814,39 +820,39 @@ function renderToday() {
   renderChecklist();
 }
 
-// ---------- 模写する絵を選ぶ（模写用フォルダから毎日3枚） ----------
-// items … フォルダの画像の一覧（10分は覚えておく。Google ドライブのフォルダは読むのに時間がかかるため）
-// error/errorKey … 候補を作れなかったわけ（同じ日・フォルダ・絵師の間は、もう一度探すを押すまで出し続ける）
-const PK = { dir: null, items: null, at: 0, loading: null, busy: false, error: '', errorKey: '' };
+// ---------- 模写する絵を選ぶ（くじ：選んだフォルダから3枚） ----------
+// 模写用フォルダはいくつでも足せる（copy_dirs）。くじを引くフォルダ（copy_sel）は、フォルダごと・
+// 絵師ごとのフォルダごとに、いくつでも選べて、次に開いたときもそのまま（前回選んだフォルダ）。
+// 「引く」を押すまでは候補を出さない。フォルダごとの画像の一覧は10分覚えておく（Google ドライブは遅いため）
+const PK = { cache: new Map(), busy: false, error: '', errorKey: '', drawn: false };
 
-const pickKey = () => `${todayKey}|${S.settings.copy_dir || ''}|${S.settings.copy_group || ''}`;
+const copyDirs = () => S.settings.copy_dirs || [];
+const copySel = () => S.settings.copy_sel || [];
+const pickKey = () => `${todayKey}|${copySel().join('|')}`;
 
-/** 模写用フォルダの画像の一覧（同時に何度も読まない） */
-function copyItems(fresh) {
-  const dir = S.settings.copy_dir;
-  if (!dir) return Promise.resolve([]);
-  if (!fresh && PK.dir === dir && PK.items && Date.now() - PK.at < 10 * 60 * 1000) return Promise.resolve(PK.items);
-  if (PK.loading && PK.loading.dir === dir) return PK.loading.p;
+/** フォルダの画像の一覧（同時に何度も読まない） */
+function copyItemsOf(dir, fresh) {
+  const c = PK.cache.get(dir);
+  if (c && c.loading) return c.loading;
+  if (!fresh && c && c.items && Date.now() - c.at < 10 * 60 * 1000) return Promise.resolve(c.items);
   const p = Backend.scan(dir).then((items) => {
-    if (S.settings.copy_dir === dir) {
-      PK.dir = dir;
-      PK.items = items;
-      PK.at = Date.now();
-    }
+    PK.cache.set(dir, { items, at: Date.now() });
     return items;
-  }).finally(() => {
-    if (PK.loading && PK.loading.p === p) PK.loading = null;
+  }, (e) => {
+    PK.cache.set(dir, { items: null, at: Date.now(), error: String(e) });
+    throw e;
   });
-  PK.loading = { dir, p };
+  PK.cache.set(dir, { ...(c || {}), loading: p });
   return p;
 }
 
-/** 模写用フォルダからの相対パス */
+/** [{ dir, items }]（items はまだ読めていなければ null） */
+const pickRoots = () => copyDirs().map((dir) => ({ dir, items: (PK.cache.get(dir) || {}).items || null }));
+
+/** 模写用フォルダからの相対パス（どのフォルダの絵か探す） */
 function copyRel(path) {
-  const dir = (S.settings.copy_dir || '').replace(/[\\/]+$/, '');
-  if (dir && path.toLowerCase().startsWith(dir.toLowerCase()) && /^[\\/]/.test(path.slice(dir.length))) {
-    return path.slice(dir.length).replace(/^[\\/]+/, '');
-  }
+  const dir = copyDirs().find((d) => Study.inDir(path, d));
+  if (dir) return path.slice(dir.replace(/[\\/]+$/, '').length).replace(/^[\\/]+/, '');
   return Study.fileName(path);
 }
 
@@ -857,59 +863,61 @@ function copyPointsFor(group) {
   return COPY_POINTS.find((c) => (c.names || [c.artist]).some((n) => g.includes(n))) || null;
 }
 
-/** 今日の候補を作る（reroll … 引き直し） */
+/** くじを引く（reroll … 引き直し） */
 async function makeTodayOffer(reroll) {
-  const dir = S.settings.copy_dir;
-  if (!dir || PK.busy) return;
+  const sel = copySel();
+  if (!sel.length || PK.busy) return;
   const key = pickKey();
   PK.busy = true;
-  if (reroll) renderPick();
+  PK.error = '';
+  renderPick();
+  const started = Date.now();
   try {
-    const items = await copyItems(reroll);
-    if (pickKey() !== key) return; // その間に日付・フォルダ・絵師が変わった
+    const dirs = copyDirs().filter((dir) => sel.some((k) => Study.sameDir(k, dir) || Study.inDir(k, dir)));
+    const failed = [];
+    await Promise.all(dirs.map((dir) => copyItemsOf(dir, reroll).catch((e) => failed.push(`${Study.baseName(dir)}：${e}`))));
+    if (pickKey() !== key) return; // その間に日付・選んだフォルダが変わった
     const d = today();
-    let group = S.settings.copy_group || '';
-    if (group && !items.some((it) => Study.groupOf(it.rel) === group)) {
-      // 絵師のフォルダが無くなっていたら、すべてから出す
-      group = '';
-      S.settings.copy_group = '';
-    }
-    const offer = Study.makeOffer(items, S, todayKey, { group, exclude: reroll ? d.copy_offer : [] });
+    const items = Study.selectedItems(pickRoots(), sel);
+    const offer = Study.makeOffer(items, S, todayKey, { exclude: reroll ? d.copy_offer : [] });
+    // くじらしく、少しだけ間をおく
+    const wait = 650 - (Date.now() - started);
+    if (wait > 0) await new Promise((r) => setTimeout(r, wait));
     if (!offer.length) {
-      PK.error = 'このフォルダには画像（PNG・JPG・WebP など）がありません。';
-      PK.errorKey = pickKey();
+      PK.error = failed.length
+        ? `フォルダを読めませんでした（${failed.join('、')}）。Google ドライブのフォルダなら、Google ドライブ for デスクトップが起動してログインしているか確かめてください。`
+        : '選んだフォルダには画像（PNG・JPG・WebP など）がありません。';
+      PK.errorKey = key;
       return;
     }
-    PK.error = '';
+    if (failed.length) toast(`読めなかったフォルダがありました（${failed.join('、')}）`);
     d.copy_offer = offer;
     if (reroll) d.copy_rerolls = (d.copy_rerolls || 0) + 1;
     if (!offer.includes(d.copy_pick)) d.copy_pick = '';
+    PK.drawn = true;
     save(true);
-  } catch (e) {
-    PK.error = `フォルダを読めませんでした（${e}）。Google ドライブのフォルダなら、Google ドライブ for デスクトップが起動してログインしているか確かめてください。`;
-    PK.errorKey = pickKey();
   } finally {
     PK.busy = false;
     renderPick();
   }
 }
 
-/** 絵師の選択肢（フォルダの一覧を読んだ後で出す） */
-function renderPickGroups() {
-  const label = $('.pick-group-label');
-  const sel = $('#pick-group');
-  const dir = S.settings.copy_dir;
-  if (!dir || PK.dir !== dir || !PK.items) {
-    label.hidden = true;
-    if (dir && !PK.loading) copyItems(false).then(renderPickGroups, () => {});
-    return;
-  }
-  const gs = Study.groups(PK.items);
-  label.hidden = gs.length === 0;
-  const cur = S.settings.copy_group || '';
-  sel.innerHTML = `<option value="">すべて（${PK.items.length}枚）</option>` + gs.map((g) =>
-    `<option value="${esc(g.name)}">${esc(g.name)}（${g.count}枚）</option>`).join('');
-  sel.value = gs.some((g) => g.name === cur) ? cur : '';
+/** くじを引くフォルダの選択（チェック） */
+function renderPickFolders() {
+  const sel = copySel();
+  const opts = Study.folderOptions(pickRoots());
+  return `<div class="pick-folders"><span class="muted">引くフォルダ（いくつでも）：</span>${opts.map((o) => {
+    let n;
+    if (o.count != null) n = `${o.count}枚`;
+    else {
+      const c = PK.cache.get(o.key) || {};
+      n = c.error ? '読めません' : '読み込み中…';
+    }
+    const on = sel.some((k) => Study.sameDir(k, o.key));
+    return `<label class="pick-folder ${o.sub ? 'sub' : ''} ${on ? 'on' : ''}" title="${esc(o.key)}">
+      <input type="checkbox" data-copy-sel="${esc(o.key)}" ${on ? 'checked' : ''}>${esc(o.sub ? o.label.split(' / ').pop() : o.label)}<span class="muted">（${n}）</span></label>`;
+  }).join('')}
+    <button class="small ghost" data-action="add-copy-dir">フォルダを足す</button></div>`;
 }
 
 function renderPick() {
@@ -917,46 +925,51 @@ function renderPick() {
   card.hidden = !Backend.isTauri;
   if (card.hidden) return;
   const body = $('#pick-body');
-  if (!S.settings.copy_dir) {
-    $('.pick-group-label').hidden = true;
-    body.innerHTML = `<p class="note">模写したい絵を集めたフォルダを選ぶと、毎日そこから3枚の候補を出します。探さずに、選ぶだけで模写を始められます。Google ドライブ for デスクトップを入れると、Google ドライブのフォルダも選べます。</p>
-      <button class="small primary" data-action="pick-copy-dir">フォルダを選ぶ</button>`;
+  if (!copyDirs().length) {
+    body.innerHTML = `<p class="note">模写したい絵を集めたフォルダを足すと、「引く」を押すたびに、そこから3枚の候補を出します（くじ）。フォルダはいくつでも足せて、絵師ごとのフォルダ（例：「矢野茜」）も選べます。Google ドライブ for デスクトップを入れると、Google ドライブのフォルダも選べます。</p>
+      <button class="small primary" data-action="add-copy-dir">フォルダを足す</button>`;
     return;
   }
-  renderPickGroups();
+  // まだ読んでいないフォルダを読む（絵師ごとのフォルダと枚数を出すため）
+  for (const dir of copyDirs()) if (!PK.cache.has(dir)) copyItemsOf(dir, false).then(renderPick, renderPick);
+  const sel = copySel();
   const d = today();
   const offer = Array.isArray(d.copy_offer) ? d.copy_offer : [];
-  if (!offer.length || PK.busy) {
-    if (PK.busy) {
-      body.innerHTML = '<p class="muted">候補を探しています…</p>';
-    } else if (PK.error && PK.errorKey === pickKey()) {
-      body.innerHTML = `<p class="warn">${esc(PK.error)}</p><button class="small" data-action="pick-retry">もう一度探す</button>`;
-    } else {
-      body.innerHTML = '<p class="muted">候補を探しています…</p>';
-      makeTodayOffer(false);
-    }
-    return;
-  }
-  const left = Math.max(0, Study.REROLLS_PER_DAY - (d.copy_rerolls || 0));
-  const picked = offer.includes(d.copy_pick) ? d.copy_pick : '';
-  let html = `<div class="pick-grid">${offer.map((p) => {
-    const group = Study.groupOf(copyRel(p));
-    const meta = [group, Study.copied(S.studies, p) ? '模写したことがある' : ''].filter(Boolean).join('・');
-    return `<button class="pick-tile ${p === picked ? 'picked' : ''}" data-action="pick-copy" data-path="${esc(p)}" title="お手本窓で開く">
-        <img class="pick-thumb" data-thumb="${esc(p)}" alt="">
-        <span class="pick-name">${esc(Study.fileName(p))}</span>
-        <span class="pick-meta">${esc(meta || '　')}</span>
-      </button>`;
-  }).join('')}</div>`;
-  html += `<div class="pick-actions">
-      <button class="small primary" data-action="pick-random" title="3枚から1枚をお手本窓で開く">おまかせ</button>
-      <button class="small" data-action="pick-reroll" ${left ? '' : 'disabled'}>引き直す（今日あと${left}回）</button>
-    </div>`;
-  if (picked) {
-    const pts = copyPointsFor(Study.groupOf(copyRel(picked)));
-    html += `<p class="note">「${esc(Study.fileName(picked))}」を選びました。お手本窓で模写して、描けたら「重ねる」で比べて「ずれを記録」。${pts ? `<br><b>${esc(pts.artist)}</b>の絵で見るところ：${esc(pts.points)}` : ''}</p>`;
+  let html = renderPickFolders();
+  if (PK.busy) {
+    html += '<div class="omikuji busy"><div class="omikuji-box">くじを引いています…</div></div>';
+  } else if (PK.error && PK.errorKey === pickKey()) {
+    html += `<p class="warn">${esc(PK.error)}</p><button class="small" data-action="pick-retry">もう一度読む</button>`;
+  } else if (!offer.length) {
+    html += `<div class="omikuji">
+        <div class="omikuji-box">今日の模写くじ</div>
+        <button class="primary big" data-action="pick-draw" ${sel.length ? '' : 'disabled'}>引く</button>
+        <p class="note">${sel.length ? '選んだフォルダから3枚出ます。まだ模写していない絵が先に出ます。' : '上で、引くフォルダを1つ以上選んでください。'}</p>
+      </div>`;
   } else {
-    html += '<p class="note">気になる1枚を押すと、お手本窓で開きます。迷ったら「おまかせ」。</p>';
+    const anim = PK.drawn;
+    PK.drawn = false;
+    const left = Math.max(0, Study.REROLLS_PER_DAY - (d.copy_rerolls || 0));
+    const picked = offer.includes(d.copy_pick) ? d.copy_pick : '';
+    html += `<div class="pick-grid">${offer.map((p, i) => {
+      const group = Study.groupOf(copyRel(p));
+      const meta = [group, Study.copied(S.studies, p) ? '模写したことがある' : ''].filter(Boolean).join('・');
+      return `<button class="pick-tile ${p === picked ? 'picked' : ''} ${anim ? 'draw-in' : ''}" style="--i:${i}" data-action="pick-copy" data-path="${esc(p)}" title="お手本窓で開く">
+          <img class="pick-thumb" data-thumb="${esc(p)}" alt="">
+          <span class="pick-name">${esc(Study.fileName(p))}</span>
+          <span class="pick-meta">${esc(meta || '　')}</span>
+        </button>`;
+    }).join('')}</div>`;
+    html += `<div class="pick-actions">
+        <button class="small primary" data-action="pick-random" title="3枚から1枚をお手本窓で開く">おまかせ</button>
+        <button class="small" data-action="pick-reroll" ${left && sel.length ? '' : 'disabled'}>引き直す（今日あと${left}回）</button>
+      </div>`;
+    if (picked) {
+      const pts = copyPointsFor(Study.groupOf(copyRel(picked)));
+      html += `<p class="note">「${esc(Study.fileName(picked))}」を選びました。お手本窓で模写して、描けたら「重ねる」で比べて「ずれを記録」。${pts ? `<br><b>${esc(pts.artist)}</b>の絵で見るところ：${esc(pts.points)}` : ''}</p>`;
+    } else {
+      html += '<p class="note">気になる1枚を押すと、お手本窓で開きます。迷ったら「おまかせ」。引くフォルダを変えると、もう一度引けます。</p>';
+    }
   }
   body.innerHTML = html;
   loadThumbs(body);
@@ -972,18 +985,47 @@ function pickCopy(path) {
   openReference({ mode: 'image', image: path });
 }
 
-/** 模写用フォルダを変えたら、今日の候補を作り直す（引き直しの回数はそのまま） */
-function setCopyDir(dir) {
-  S.settings.copy_dir = dir;
-  S.settings.copy_group = '';
+/** 今日のくじを引く前に戻す（引き直しの回数はそのまま） */
+function resetTodayOffer() {
   const d = today();
   d.copy_offer = [];
   d.copy_pick = '';
-  PK.items = null;
-  PK.dir = null;
   PK.error = '';
+}
+
+/** 模写用フォルダを足す（足したフォルダは、引くフォルダにも入れる） */
+function addCopyDir(dir) {
+  if (!dir) return;
+  const dirs = copyDirs();
+  if (!dirs.some((d) => Study.sameDir(d, dir))) S.settings.copy_dirs = [...dirs, dir];
+  if (!copySel().some((k) => Study.sameDir(k, dir))) {
+    S.settings.copy_sel = [...copySel(), dir];
+    resetTodayOffer();
+  }
+  PK.cache.delete(dir);
   save(true);
   renderPaths();
+  renderPick();
+}
+
+/** 模写用フォルダを外す（中の絵や記録は消えない） */
+function removeCopyDir(dir) {
+  S.settings.copy_dirs = copyDirs().filter((d) => !Study.sameDir(d, dir));
+  const before = copySel().length;
+  S.settings.copy_sel = Study.copyFolders(S.settings).sel;
+  if (S.settings.copy_sel.length !== before) resetTodayOffer();
+  PK.cache.delete(dir);
+  save(true);
+  renderPaths();
+  renderPick();
+}
+
+/** 引くフォルダのチェックを切り替える（引いたあとなら、引く前に戻す。回数には数えない） */
+function toggleCopySel(key, on) {
+  const rest = copySel().filter((k) => !Study.sameDir(k, key));
+  S.settings.copy_sel = on ? [...rest, key] : rest;
+  resetTodayOffer();
+  save(true);
   renderPick();
 }
 
@@ -1489,7 +1531,9 @@ function renderSettings() {
 
 function renderPaths() {
   $('#sai2-exe').textContent = S.settings.sai2_exe || '未設定';
-  $('#copy-dir').textContent = S.settings.copy_dir || '未設定';
+  $('#copy-dirs').innerHTML = copyDirs().length
+    ? copyDirs().map((d) => `<div class="folder-row"><span class="path">${esc(d)}</span><button class="small ghost" data-action="remove-copy-dir" data-dir="${esc(d)}">外す</button></div>`).join('')
+    : '<p class="muted">未設定</p>';
   $('#canvas-template').textContent = S.settings.canvas_template || 'なし（白紙のキャンバスを作る）';
   $('#canvas-dir').textContent = S.settings.canvas_dir || 'ピクチャ\\お絵描き練習（既定）';
   $('#set-canvas-auto').checked = S.settings.canvas_auto;
@@ -1774,17 +1818,18 @@ document.addEventListener('click', (ev) => {
       if (o.length) pickCopy(o[Math.floor(Math.random() * o.length)]);
       break;
     }
+    case 'pick-draw': makeTodayOffer(false); break;
     case 'pick-reroll': makeTodayOffer(true); break;
     case 'pick-retry':
       PK.error = '';
-      PK.items = null;
+      PK.cache.clear();
       renderPick();
       break;
-    case 'pick-copy-dir':
+    case 'add-copy-dir':
       if (!Backend.isTauri) { toast('アプリ版（Tauri）で使えます'); break; }
-      Backend.pickDir('模写したい絵を集めたフォルダ').then((dir) => { if (dir) setCopyDir(dir); }).catch((e) => toast(String(e)));
+      Backend.pickDir('模写したい絵を集めたフォルダ').then((dir) => addCopyDir(dir)).catch((e) => toast(String(e)));
       break;
-    case 'clear-copy-dir': setCopyDir(null); break;
+    case 'remove-copy-dir': removeCopyDir(btn.dataset.dir); break;
     case 'study-pause': setStudyPaused(btn.dataset.path, true); break;
     case 'study-resume': setStudyPaused(btn.dataset.path, false); break;
     case 'mistake-del':
@@ -1908,15 +1953,8 @@ document.addEventListener('click', (ev) => {
 
 document.addEventListener('change', (ev) => {
   const t = ev.target;
-  if (t.id === 'pick-group') {
-    // 絵師を変えたら、その絵師のフォルダから候補を出し直す（引き直しの回数には数えない）
-    S.settings.copy_group = t.value;
-    const d = today();
-    d.copy_offer = [];
-    d.copy_pick = '';
-    PK.error = '';
-    save(true);
-    renderPick();
+  if (t.dataset && t.dataset.copySel != null) {
+    toggleCopySel(t.dataset.copySel, t.checked);
     return;
   }
   if (t.dataset.check) {

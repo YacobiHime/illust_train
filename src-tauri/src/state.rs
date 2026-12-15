@@ -84,8 +84,12 @@ pub struct Settings {
     pub session_mini: bool,
     /// 模写したい絵を集めたフォルダ（Google ドライブ for デスクトップのフォルダなど）
     pub copy_dir: Option<String>,
-    /// 模写の候補を出すフォルダ（絵師ごとのフォルダ名）。空ならすべて
+    /// 模写の候補を出すフォルダ（絵師ごとのフォルダ名）。空ならすべて（前の版。今は copy_dirs・copy_sel）
     pub copy_group: String,
+    /// 模写したい絵を集めたフォルダ（いくつでも）
+    pub copy_dirs: Vec<String>,
+    /// くじを引くフォルダ（copy_dirs のフォルダか、その中の絵師ごとのフォルダ。いくつでも）
+    pub copy_sel: Vec<String>,
     /// 定点観測の最初のお題を用意したか（全部消したあとに、また足さないため）
     pub fixed_seeded: bool,
     /// 今日の画面で選んだ、描く時間（分）。メニューはこの時間で組む
@@ -121,6 +125,8 @@ impl Default for Settings {
             session_mini: false,
             copy_dir: None,
             copy_group: String::new(),
+            copy_dirs: Vec::new(),
+            copy_sel: Vec::new(),
             fixed_seeded: false,
             plan_min: 30,
             canvas_auto: true,

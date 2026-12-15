@@ -67,7 +67,6 @@
           <div class="card pick-card" id="pick-card" hidden>
             <div class="card-head">
               <h2>模写する絵を選ぶ</h2>
-              <label class="pick-group-label" hidden>絵師 <select id="pick-group"></select></label>
             </div>
             <div id="pick-body"></div>
           </div>
@@ -312,13 +311,9 @@
         </div>
         <div class="card settings">
           <h2>模写用フォルダ</h2>
-          <div class="folder-row">
-            <span class="muted">フォルダ：</span>
-            <span id="copy-dir" class="path">未設定</span>
-            <button class="small" data-action="pick-copy-dir">選ぶ</button>
-            <button class="small ghost" data-action="clear-copy-dir">外す</button>
-          </div>
-          <p class="note">模写したい絵を集めたフォルダを選ぶと、「今日」の画面に毎日3枚の候補が出ます（まだ模写していない絵を先に出します）。中に絵師ごとのフォルダ（例：「矢野茜」）を作っておくと、絵師で絞れます。</p>
+          <div id="copy-dirs"></div>
+          <button class="small" data-action="add-copy-dir">フォルダを足す</button>
+          <p class="note">模写したい絵を集めたフォルダは、いくつでも足せます。「今日」の画面の「模写する絵を選ぶ」で、引くフォルダ（いくつでも。中の絵師ごとのフォルダ、例：「矢野茜」も選べる）にチェックを入れて「引く」を押すと、3枚の候補が出ます（まだ模写していない絵が先）。チェックは次に開いたときもそのままです。外しても、中の絵や記録は消えません。</p>
           <p class="note">Google ドライブの絵を使うときは、Google ドライブ for デスクトップを入れてログインし、エクスプローラーに出るドライブ（例：<code>G:\マイドライブ\模写</code>）のフォルダを選んでください。そのフォルダを右クリックして「オフラインで使用可能」にしておくと、候補の絵がすぐに出ます。</p>
         </div>
         <div class="card settings">

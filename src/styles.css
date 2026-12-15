@@ -588,3 +588,35 @@ body.in-session .now-body.no-fig { grid-template-columns: 1fr; }
 .monitor-title { font-size: 13px; font-weight: bold; }
 .monitor { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; font-size: 13px; }
 .monitor.current { border-color: var(--accent); background: #eef3fa; }
+
+/* ---- 模写のくじ ---- */
+.pick-folders { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 10px; font-size: 13px; }
+.pick-folder {
+  display: inline-flex; align-items: center; gap: 4px; padding: 3px 10px 3px 6px;
+  border: 1px solid var(--line); border-radius: 999px; background: var(--paper); cursor: pointer;
+}
+.pick-folder.sub { border-style: dashed; }
+.pick-folder.on { border-color: var(--accent); background: var(--accent-soft); }
+.pick-folder input { margin: 0; }
+.omikuji { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 12px 0 4px; }
+.omikuji-box {
+  width: 150px; height: 96px; display: flex; align-items: center; justify-content: center; text-align: center;
+  border: 2px solid var(--accent); border-radius: 12px; background: var(--accent-soft);
+  font-weight: 700; color: var(--accent); letter-spacing: .05em;
+}
+.omikuji.busy .omikuji-box { animation: omikuji-shake .35s ease-in-out infinite; }
+.omikuji button.big { font-size: 18px; padding: 10px 48px; }
+.omikuji .note { margin: 0; text-align: center; }
+@keyframes omikuji-shake {
+  0%, 100% { transform: rotate(0); }
+  25% { transform: rotate(-7deg); }
+  75% { transform: rotate(7deg); }
+}
+.pick-tile.draw-in { animation: draw-in .45s cubic-bezier(.2, .8, .3, 1.2) both; animation-delay: calc(var(--i) * 180ms); }
+@keyframes draw-in {
+  from { opacity: 0; transform: translateY(18px) rotateX(70deg); }
+  to { opacity: 1; transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .omikuji.busy .omikuji-box, .pick-tile.draw-in { animation: none; }
+}

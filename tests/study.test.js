@@ -172,3 +172,40 @@ test('模写の候補：引き直しでは今の候補を後回しにする', ()
   // 同じパスが2つあっても1回だけ
   assert.deepStrictEqual(Study.makeOffer([{ path: 'x', rel: 'x' }, { path: 'x', rel: 'x' }], {}, '2026-12-12'), ['x']);
 });
+
+test('模写用フォルダ：前の1つだけの設定を移し、選んだフォルダの絵だけで引く', () => {
+  // 前の版（copy_dir と絵師）からの移し替え
+  assert.deepStrictEqual(Study.copyFolders({ copy_dir: 'G:\\模写', copy_group: '矢野茜' }), { dirs: ['G:\\模写'], sel: ['G:\\模写\\矢野茜'] });
+  assert.deepStrictEqual(Study.copyFolders({ copy_dir: 'G:\\模写', copy_group: '' }), { dirs: ['G:\\模写'], sel: ['G:\\模写'] });
+  // 同じフォルダは1つに。外したフォルダの中の選択は消える
+  assert.deepStrictEqual(Study.copyFolders({ copy_dirs: ['G:\\a', 'g:/a/', 'D:\\b'], copy_sel: ['G:\\a\\x', 'C:\\gone', 'g:\\A\\x'] }), { dirs: ['G:\\a', 'D:\\b'], sel: ['G:\\a\\x'] });
+  assert.deepStrictEqual(Study.copyFolders({}), { dirs: [], sel: [] });
+
+  const roots = [
+    { dir: 'G:\\a', items: [
+      { path: 'G:\\a\\矢野茜\\1.png', rel: '矢野茜/1.png' },
+      { path: 'G:\\a\\矢野茜\\2.png', rel: '矢野茜/2.png' },
+      { path: 'G:\\a\\武内崇\\3.png', rel: '武内崇/3.png' },
+      { path: 'G:\\a\\4.png', rel: '4.png' },
+    ] },
+    { dir: 'D:\\b', items: [{ path: 'D:\\b\\5.jpg', rel: '5.jpg' }] },
+    { dir: 'E:\\c', items: null }, // まだ読めていない
+  ];
+  const opts = Study.folderOptions(roots);
+  assert.deepStrictEqual(opts.map((o) => [o.label, o.count, o.sub]), [
+    ['a', 4, false], ['a / 武内崇', 1, true], ['a / 矢野茜', 2, true], ['b', 1, false], ['c', null, false],
+  ]);
+  const paths = (sel) => Study.selectedItems(roots, sel).map((i) => i.path).sort();
+  assert.deepStrictEqual(paths(['G:\\a\\矢野茜', 'D:\\b']), ['D:\\b\\5.jpg', 'G:\\a\\矢野茜\\1.png', 'G:\\a\\矢野茜\\2.png']);
+  assert.strictEqual(paths(['G:\\a']).length, 4);
+  // フォルダ全体と、その中の絵師を両方選んでも、同じ絵は1つ
+  assert.strictEqual(paths(['G:\\a', 'G:\\a\\矢野茜']).length, 4);
+  assert.deepStrictEqual(paths([]), []);
+  // 似た名前のフォルダ（G:\a2）は中に入らない
+  assert.strictEqual(Study.inDir('G:\\a2\\x.png', 'G:\\a'), false);
+  // くじ：選んだフォルダの絵から3枚、違うフォルダからなるべく出す
+  const items = Study.selectedItems(roots, ['G:\\a', 'D:\\b']);
+  const offer = Study.makeOffer(items, { studies: {}, days: {} }, '2026-12-16', { rnd: () => 0.5 });
+  assert.strictEqual(offer.length, 3);
+  assert.strictEqual(new Set(offer.map((p) => p.split('\\').slice(0, -1).join('\\'))).size, 3);
+});

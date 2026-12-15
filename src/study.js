@@ -297,11 +297,73 @@ const Study = (() => {
     return out;
   }
 
+  // ---- 模写用フォルダ（いくつでも）と、くじを引くフォルダ（いくつでも選べる） ----
+  const normDir = (p) => String(p || '').replace(/\//g, '\\').replace(/\\+$/, '');
+  const sameDir = (a, b) => normDir(a).toLowerCase() === normDir(b).toLowerCase();
+  const baseName = (p) => normDir(p).split('\\').pop() || normDir(p);
+
+  /** path が dir の中にあるか */
+  function inDir(path, dir) {
+    const p = normDir(path).toLowerCase();
+    const d = normDir(dir).toLowerCase();
+    return !!d && p.length > d.length && p.startsWith(d) && p[d.length] === '\\';
+  }
+
+  /** 前の設定（copy_dir 1つと copy_group）も読んで、フォルダの一覧と選んでいるフォルダを作る */
+  function copyFolders(settings) {
+    const s = settings || {};
+    let dirs = Array.isArray(s.copy_dirs) ? s.copy_dirs.filter((d) => typeof d === 'string' && d) : [];
+    let sel = Array.isArray(s.copy_sel) ? s.copy_sel.filter((d) => typeof d === 'string' && d) : [];
+    if (!dirs.length && s.copy_dir) {
+      dirs = [s.copy_dir];
+      sel = [s.copy_group ? `${normDir(s.copy_dir)}\\${s.copy_group}` : s.copy_dir];
+    }
+    const uniq = [];
+    for (const d of dirs) if (!uniq.some((u) => sameDir(u, d))) uniq.push(d);
+    // 外したフォルダの中のものは、選んだものからも外す（同じものは1つに）
+    sel = sel.filter((k, i) => uniq.some((d) => sameDir(d, k) || inDir(k, d)) && sel.findIndex((x) => sameDir(x, k)) === i);
+    return { dirs: uniq, sel };
+  }
+
+  /**
+   * 選べるフォルダの一覧。roots … [{ dir, items }]（items は読めたら画像の一覧、まだなら null）
+   * 各フォルダの「すべて」と、その中の絵師ごとのフォルダ。{ key, label, count, sub }
+   */
+  function folderOptions(roots) {
+    const out = [];
+    for (const r of roots || []) {
+      const name = baseName(r.dir);
+      const items = r.items;
+      out.push({ key: r.dir, label: name, count: items ? items.length : null, sub: false });
+      for (const g of items ? groups(items) : []) {
+        out.push({ key: `${normDir(r.dir)}\\${g.name}`, label: `${name} / ${g.name}`, count: g.count, sub: true });
+      }
+    }
+    return out;
+  }
+
+  /** 選んだフォルダの中の画像だけ（同じ絵は1つ）。くじで違うフォルダから出すよう、rel の最初をフォルダの名前にする */
+  function selectedItems(roots, sel) {
+    const out = [];
+    const seen = new Set();
+    for (const r of roots || []) {
+      for (const it of r.items || []) {
+        if (!it || seen.has(it.path)) continue;
+        if (!(sel || []).some((k) => sameDir(k, r.dir) || inDir(it.path, k))) continue;
+        seen.add(it.path);
+        const g = groupOf(it.rel);
+        out.push({ ...it, rel: `${baseName(r.dir)}${g ? ` / ${g}` : ''}/${String(it.rel).split(/[\\/]/).pop()}` });
+      }
+    }
+    return out;
+  }
+
   return {
     MISTAKE_TAGS, TAG, RECALL, INTERVALS,
     cleanTags, fileName, newStudy, applyCopy, applyMemory, record,
     due, scheduled, tendencies, focus, whenLabel, addDaysKey,
     OFFER_SIZE, REROLLS_PER_DAY, groupOf, groups, recentlyOffered, copied, makeOffer,
+    copyFolders, folderOptions, selectedItems, inDir, sameDir, baseName,
   };
 })();
 
