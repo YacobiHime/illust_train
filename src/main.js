@@ -37,7 +37,8 @@ const defaultState = () => ({
     watch_dir: null, warmup_min: 5, drill_min: 10, free_min: 15, sound: true, auto_advance: true, always_on_top: false,
     weekly_target: 5, min_minutes: 2,
     reminder_on: false, reminder_time: '21:00', reminder_cue: '',
-    sai2_exe: null, canvas_template: null, mini_on_start: true,
+    sai2_exe: null, canvas_template: null, session_mini: false,
+    canvas_auto: true, canvas_size: 'a4l', canvas_dir: null,
     copy_dir: null, copy_group: '',
     fixed_seeded: false,
     plan_min: 30,
@@ -510,7 +511,7 @@ function renderStart() {
       : '';
     el.innerHTML = `
       <div class="start-head"><h2>今日は何分描く？</h2><span class="muted">選ぶと、その時間に合わせたメニューができます。${S.settings.min_minutes}分たてば今日はOK</span></div>
-      <p class="how">① 時間を選ぶ → ② メニューを確かめる（図を押すと大きく見られます）→ ③ いまの気分を押すと始まります。区切りごとに音が鳴って、次の項目へ進みます。</p>
+      <p class="how">① 時間を選ぶ → ② メニューを確かめる（図を押すと、描く順番を動きで見られます）→ ③ いまの気分を押すと始まります。区切りごとに音が鳴って、次の項目へ進みます。</p>
       <div class="plan-mins">${Plan.MINUTES.map((m) => `<button class="plan-min ${m === T.total ? 'on' : ''}" data-action="plan-min" data-min="${m}"><b>${m}</b>分</button>`).join('')}
         <label class="check plan-free"><input type="checkbox" id="plan-free" ${T.mode === 'free' ? 'checked' : ''}> 今日は全部自由描き</label></div>
       ${planListHtml(T.phases, { preview: true })}
@@ -575,13 +576,33 @@ async function startSession(mood) {
   if (Backend.isTauri) {
     try {
       const r = await Backend.startDrawing();
-      if (r.notes && r.notes.length) toast(r.notes.join(' '));
-      else if (r.running && !r.focused) toast('SAI2 はもう起動しています');
+      await afterSai2Start(r);
     } catch (e) {
       toast('SAI2 を開けませんでした：' + e);
     }
   }
-  if (S.settings.mini_on_start && !document.body.classList.contains('mini')) await toggleMini();
+  if (S.settings.session_mini && !document.body.classList.contains('mini')) await toggleMini();
+}
+
+/** SAI2 を開いたあと：見つけた場所・作ったキャンバスのフォルダを覚えて、知らせる */
+async function afterSai2Start(r) {
+  const msgs = [];
+  if (r.found_exe) {
+    S.settings.sai2_exe = r.found_exe;
+    msgs.push(`SAI2 を見つけました（${r.found_exe}）。`);
+  }
+  // 作品の画面で見るフォルダが未設定なら、キャンバスを作ったフォルダにする（PNG もここへ書き出す）
+  if (r.canvas_dir && !S.settings.watch_dir) {
+    const err = await armWatch(r.canvas_dir);
+    if (!err) S.settings.watch_dir = r.canvas_dir;
+  }
+  if (r.found_exe || r.canvas_dir) save(true);
+  if (r.created && r.file) msgs.push(`今日のキャンバスを作りました：${r.file.split(/[\\/]/).pop()}`);
+  if (r.notes && r.notes.length) msgs.push(...r.notes);
+  else if (r.running && !r.focused) msgs.push('SAI2 はもう起動しています');
+  else if (r.running) msgs.push('SAI2 はもう起動しているので、前に出しました（新しいキャンバスは開いていません）');
+  if (msgs.length) toast(msgs.join(' '));
+  if ($('#page-settings').classList.contains('active')) renderSettings();
 }
 
 /** 「今日はここまで」：タイマーを止めて、描いた後の気分と次の1枚を聞く */
@@ -614,7 +635,7 @@ function planListHtml(items, { preview = false } = {}) {
   return `<ol class="plan-list ${preview ? 'preview' : 'compact'}">${items.map((it, i) => {
     const st = preview ? '' : T.finished || i < T.idx ? 'done' : i === T.idx ? 'current' : '';
     const fig = figFor(it);
-    const thumb = fig ? `<button class="plan-thumb" data-action="fig-open" data-fig="${esc(fig)}" title="お手本の図を大きく見る">${Examples.svg(fig, 'ex-svg')}</button>` : '<span class="plan-thumb none"></span>';
+    const thumb = fig ? `<button class="plan-thumb" data-action="fig-open" data-fig="${esc(fig)}" title="描く順番を動きで見る">${Examples.svg(fig, 'ex-svg')}</button>` : '<span class="plan-thumb none"></span>';
     const reroll = preview && it.kind === 'warmup' && firstWarm ? ' <button class="link small" data-action="reroll">ウォームアップを引き直す</button>' : '';
     if (it.kind === 'warmup') firstWarm = false;
     return `<li class="plan-item k-${it.key} ${st}">
@@ -648,7 +669,7 @@ function renderNow() {
   const ex = p.exId ? EX[p.exId] : null;
   const btns = [];
   if (ex) btns.push(`<button class="small" data-url="${esc(ex.lesson.url)}">公式ページ（${esc(ex.lesson.title)}）</button>`);
-  if (fig) btns.push(`<button class="small" data-action="fig-open" data-fig="${esc(fig)}">図を大きく見る</button>`);
+  if (fig) btns.push(`<button class="small" data-action="fig-open" data-fig="${esc(fig)}">大きく見る・まとめの図</button>`);
   let extra = '';
   if (p.kind === 'drawabox' && ex) {
     if (Check.LINE_EXERCISES.includes(ex.id)) btns.push('<button class="small" data-action="ck-open-today" title="書き出した画像で、楕円・直線のずれを測る">書き出した絵をチェック</button>');
@@ -679,7 +700,7 @@ function renderNow() {
   el.innerHTML = `
     <div class="now-head"><span class="now-step">いまやること ${T.idx + 1}/${T.phases.length}</span><h2>${esc(p.label)}</h2><span class="pill">${p.min}分</span></div>
     <div class="now-body ${fig ? '' : 'no-fig'}">
-      ${fig ? `<button class="now-fig" data-action="fig-open" data-fig="${esc(fig)}" title="大きく見る">${Examples.svg(fig, 'ex-svg')}</button>` : ''}
+      ${fig ? (Demo.has(fig) ? '<div class="now-demo"></div>' : `<button class="now-fig" data-action="fig-open" data-fig="${esc(fig)}" title="大きく見る">${Examples.svg(fig, 'ex-svg')}</button>`) : ''}
       <div class="now-text">
         <p class="now-desc">${esc(p.desc)}</p>
         ${notes.length ? `<div class="now-notes-title">見るところ</div><ul class="now-notes">${notes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul>` : ''}
@@ -688,19 +709,33 @@ function renderNow() {
       </div>
     </div>
     ${planListHtml(T.phases)}`;
+  // 描く順番を動きで見せる（同じ項目のあいだは作り直さないので、くり返し再生が続く）
+  const demo = el.querySelector('.now-demo');
+  if (demo) Demo.player(demo, fig);
 }
 
 /** お手本の図を大きく出す */
 function openFig(id) {
   const ex = EX[id];
   const name = ex ? ex.name : id === 'free:head' ? '頭部の立体' : id === 'free:body' ? '箱と円柱で人体を組む' : '';
-  $('#fig-title').textContent = `お手本の図：${name}`;
+  $('#fig-title').textContent = `お手本：${name}`;
   const notes = Examples.notes(id);
-  $('#fig-body').innerHTML = `${Examples.svg(id, 'ex-svg big')}
-    ${notes.length ? `<ul class="now-notes">${notes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul>` : ''}
-    <p class="note">この図は、要点を見るためにこのアプリで描いた説明用の図です。${ex ? '実際の作例や詳しい手順は公式ページ（英語・無料）で見られます。' : ''}</p>
+  $('#fig-body').innerHTML = `${Demo.has(id) ? '<div class="fig-demo"></div>' : ''}
+    <div class="fig-sum">
+      <div><div class="now-notes-title">まとめの図</div>${Examples.svg(id, 'ex-svg big')}</div>
+      <div>${notes.length ? `<div class="now-notes-title">見るところ</div><ul class="now-notes">${notes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul>` : ''}</div>
+    </div>
+    <p class="note">この図とアニメーションは、要点を見るためにこのアプリで描いた説明用のものです。${ex ? '実際の作例や詳しい手順は公式ページ（英語・無料）で見られます。' : ''}</p>
     ${ex ? `<button class="small" data-url="${esc(ex.lesson.url)}">公式ページ（${esc(ex.lesson.title)}）を開く</button>` : ''}`;
   $('#fig-modal').hidden = false;
+  const demo = $('#fig-body .fig-demo');
+  if (demo) Demo.player(demo, id);
+}
+
+/** お手本を閉じる（中身を消すと、アニメーションも止まる） */
+function closeFig() {
+  $('#fig-modal').hidden = true;
+  $('#fig-body').textContent = '';
 }
 
 function boxCounterHtml() {
@@ -1422,6 +1457,7 @@ function renderStudyList() {
 // ---------- 設定 ----------
 function renderSettings() {
   const s = S.settings;
+  renderMonitors();
   $('#set-auto').checked = s.auto_advance;
   $('#set-sound').checked = s.sound;
   $('#set-ontop').checked = s.always_on_top;
@@ -1430,7 +1466,7 @@ function renderSettings() {
   $('#set-rem-on').checked = s.reminder_on;
   $('#set-rem-time').value = s.reminder_time || '21:00';
   if (document.activeElement !== $('#set-rem-cue')) $('#set-rem-cue').value = s.reminder_cue || '';
-  $('#set-mini-start').checked = s.mini_on_start;
+  $('#set-mini-start').checked = s.session_mini;
   renderPaths();
   for (const id of ['#set-rem-time', '#set-rem-cue', '#set-autostart']) $(id).disabled = !s.reminder_on;
   Backend.getAutostart().then((on) => { $('#set-autostart').checked = on; }).catch(() => {});
@@ -1439,7 +1475,10 @@ function renderSettings() {
 function renderPaths() {
   $('#sai2-exe').textContent = S.settings.sai2_exe || '未設定';
   $('#copy-dir').textContent = S.settings.copy_dir || '未設定';
-  $('#canvas-template').textContent = S.settings.canvas_template || '未設定（SAI2だけ開く）';
+  $('#canvas-template').textContent = S.settings.canvas_template || 'なし（白紙のキャンバスを作る）';
+  $('#canvas-dir').textContent = S.settings.canvas_dir || 'ピクチャ\\お絵描き練習（既定）';
+  $('#set-canvas-auto').checked = S.settings.canvas_auto;
+  $('#set-canvas-size').value = S.settings.canvas_size || 'a4l';
 }
 
 function onSettingsChange() {
@@ -1449,13 +1488,15 @@ function onSettingsChange() {
   };
   const s = S.settings;
   s.auto_advance = $('#set-auto').checked;
+  s.canvas_auto = $('#set-canvas-auto').checked;
+  s.canvas_size = $('#set-canvas-size').value;
   s.sound = $('#set-sound').checked;
   s.weekly_target = Habit.clampGoal($('#set-goal').value);
   const mm = parseInt($('#set-minmin').value, 10);
   s.min_minutes = Number.isFinite(mm) ? Math.min(30, Math.max(1, mm)) : 2;
   s.reminder_time = /^\d{2}:\d{2}$/.test($('#set-rem-time').value) ? $('#set-rem-time').value : (s.reminder_time || '21:00');
   s.reminder_cue = $('#set-rem-cue').value.trim().slice(0, 60);
-  s.mini_on_start = $('#set-mini-start').checked;
+  s.session_mini = $('#set-mini-start').checked;
   const remOn = $('#set-rem-on').checked;
   if (remOn !== s.reminder_on) {
     s.reminder_on = remOn;
@@ -1488,6 +1529,57 @@ async function toggleMini() {
     await Backend.setAlwaysOnTop(S.settings.always_on_top).catch(() => {});
     if (windowBeforeMini) await Backend.restoreWindowState(windowBeforeMini).catch(() => {});
   }
+}
+
+// ---------- 窓を置く画面 ----------
+let geomTimer = 0;
+/** 最大化する前の大きさ（最大化したまま終えても、戻したときの大きさを覚えておく） */
+let normalSize = null;
+function rememberMainWindow() {
+  clearTimeout(geomTimer);
+  geomTimer = setTimeout(async () => {
+    // ミニ表示の大きさは覚えない（ミニ表示から戻すと、元の大きさに戻る）
+    if (document.body.classList.contains('mini')) return;
+    const st = await Backend.getWindowState().catch(() => null);
+    if (!st || st.minimized) return;
+    if (!st.maximized) normalSize = { w: st.w, h: st.h };
+    const size = st.maximized ? normalSize || { w: 1100, h: 760 } : st;
+    Backend.saveMainGeom({ x: Math.round(st.x), y: Math.round(st.y), w: size.w, h: size.h, maximized: st.maximized }).catch(() => {});
+    if ($('#page-settings').classList.contains('active')) renderMonitors();
+  }, 700);
+}
+
+/** 設定：画面の一覧と「この画面に出す」 */
+async function renderMonitors() {
+  const el = $('#monitor-list');
+  if (!el) return;
+  if (!Backend.isTauri) { el.innerHTML = ''; return; }
+  const list = await Backend.monitors().catch(() => []);
+  monitorsCache = list;
+  if (list.length < 2) {
+    el.innerHTML = '<p class="note">いま見つかる画面は1つです。液タブと別の画面をつなぐと、ここで選べます。</p>';
+    return;
+  }
+  const pri = list.find((m) => m.primary) || list[0];
+  // メインの画面から見た向き（中心どうしで比べる。上に2枚並んでいれば「左上」「右上」）
+  const where = (m) => {
+    if (m.primary) return 'メインの画面';
+    const dx = m.x + m.w / 2 - (pri.x + pri.w / 2), dy = m.y + m.h / 2 - (pri.y + pri.h / 2);
+    const h = dx < -pri.w / 4 ? '左' : dx > pri.w / 4 ? '右' : '';
+    const v = dy < -pri.h / 2 ? '上' : dy > pri.h / 2 ? '下' : '';
+    return `メインの${h + v || '近く'}`;
+  };
+  el.innerHTML = `<div class="monitor-title">このアプリを出す画面</div>` + list.map((m, i) => `
+    <div class="monitor ${m.current ? 'current' : ''}">
+      <span><b>${monitorName(m, i)}</b> ${m.w}×${m.h}・${where(m)}${m.scale !== 1 ? `・拡大${Math.round(m.scale * 100)}%` : ''}${m.current ? ' <span class="pill">いまここ</span>' : ''}</span>
+      ${m.current ? '' : `<button class="small" data-action="to-monitor" data-i="${i}">この画面に出す</button>`}
+    </div>`).join('') + '<p class="note">液タブではない画面を選んでください。押すと、その画面いっぱいに広げます。</p>';
+}
+let monitorsCache = [];
+/** Windows の「ディスプレイ」の番号（\\.\DISPLAY2 → ディスプレイ2）。分からなければ並び順 */
+function monitorName(m, i) {
+  const n = /DISPLAY(\d+)/i.exec(m.name || '');
+  return n ? `ディスプレイ${n[1]}` : `画面${i + 1}`;
 }
 
 // ---------- お手本窓 ----------
@@ -1585,7 +1677,7 @@ document.addEventListener('click', (ev) => {
   const tab = ev.target.closest('.tab');
   if (tab) { showTab(tab.dataset.tab); return; }
   if (ev.target.id === 'modal') { closeModal(); return; }
-  if (ev.target.id === 'fig-modal') { $('#fig-modal').hidden = true; return; }
+  if (ev.target.id === 'fig-modal') { closeFig(); return; }
 
   const btn = ev.target.closest('[data-action]');
   if (!btn) return;
@@ -1614,7 +1706,12 @@ document.addEventListener('click', (ev) => {
       startSession(-1);
       break;
     case 'fig-open': openFig(btn.dataset.fig); break;
-    case 'fig-close': $('#fig-modal').hidden = true; break;
+    case 'fig-close': closeFig(); break;
+    case 'to-monitor': {
+      const m = monitorsCache[Number(btn.dataset.i)];
+      if (m) Backend.moveToMonitor(m).then(() => setTimeout(renderMonitors, 400)).catch((e) => toast('移せませんでした：' + e));
+      break;
+    }
     case 'go-lessons': showTab('lessons'); break;
     case 'go-pick':
       $('#more-tools').open = true;
@@ -1768,6 +1865,22 @@ document.addEventListener('click', (ev) => {
         renderPaths();
       }).catch((e) => toast(String(e)));
       break;
+    case 'pick-canvas-dir':
+      Backend.pickDir('白紙のキャンバスを作るフォルダ').then((p) => {
+        if (!p) return;
+        S.settings.canvas_dir = p;
+        save(true);
+        renderPaths();
+      }).catch((e) => toast(String(e)));
+      break;
+    case 'reset-canvas-dir':
+      S.settings.canvas_dir = null;
+      save(true);
+      renderPaths();
+      break;
+    case 'try-sai2':
+      writeNow().then(() => Backend.startDrawing()).then(afterSai2Start).catch((e) => toast('SAI2 を開けませんでした：' + e));
+      break;
     case 'clear-canvas':
       S.settings.canvas_template = null;
       save(true);
@@ -1851,7 +1964,7 @@ document.addEventListener('input', (ev) => {
 });
 
 document.addEventListener('keydown', (ev) => {
-  if (ev.key === 'Escape' && !$('#fig-modal').hidden) { $('#fig-modal').hidden = true; return; }
+  if (ev.key === 'Escape' && !$('#fig-modal').hidden) { closeFig(); return; }
   if (ev.key === 'Escape' && !$('#modal').hidden) closeModal();
 });
 
@@ -1910,6 +2023,17 @@ async function init() {
     await writeNow();
     Backend.quit().catch(() => {});
   }).catch(() => {});
+  // SAI2 の場所が未設定なら、よくある場所から探しておく（「始める」ですぐ開けるように）
+  if (!S.settings.sai2_exe && !loadFailed) {
+    Backend.detectSai2().then((p) => {
+      if (!p || S.settings.sai2_exe) return;
+      S.settings.sai2_exe = p;
+      save(true);
+      if ($('#page-settings').classList.contains('active')) renderPaths();
+    }).catch(() => {});
+  }
+  // 窓を動かしたら、その画面と位置を覚える（次の起動で同じところに出す）
+  Backend.onMovedResized(rememberMainWindow).catch(() => {});
   // 窓を閉じるとき、保存待ちの変更を書いてから閉じる。
   // お知らせをオンにしている間は、閉じずに隠して、タスクトレイで待つ
   Backend.onCloseRequested(async (ev) => {

@@ -4,6 +4,8 @@
 //! 実行ファイル（sai2.exe）の場所を設定してもらい、それを直接起動する。
 //! 練習用キャンバスのひな形が設定されていれば、その日の分をコピーして開く
 //! （同じフォルダに oekaki_YYYY-MM-DD.sai2。同じ日は同じファイルを開く）。
+//! ひな形が無ければ、白紙のキャンバス（PSD・レイヤー2枚）をその日の分だけ作って開く
+//! （作る場所は設定の canvas_dir。無ければ ピクチャ\お絵描き練習）。
 
 use crate::state::Settings;
 use serde::Serialize;
@@ -27,6 +29,44 @@ pub struct StartResult {
     pub file: Option<String>,
     /// 知らせたいこと（場所が未設定・コピーに失敗した等）
     pub notes: Vec<String>,
+    /// 白紙のキャンバスを新しく作った
+    pub created: bool,
+    /// キャンバスを作ったフォルダ（作品の画面で見るフォルダの候補）
+    pub canvas_dir: Option<String>,
+    /// SAI2 の場所を自動で見つけた（設定に覚える）
+    pub found_exe: Option<String>,
+}
+
+/// 白紙のキャンバスを置く既定のフォルダ（ピクチャ\お絵描き練習）
+pub fn default_canvas_dir() -> Option<PathBuf> {
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
+    Some(PathBuf::from(home).join("Pictures").join("お絵描き練習"))
+}
+
+/// その日の白紙のキャンバスを用意する。
+/// 同じ日の .sai2（SAI2 で名前を付けて保存した分）があればそれを、.psd があればそれを開く。
+/// 無ければ白紙の PSD を作る。戻り値は (開くファイル, 新しく作ったか)
+pub fn prepare_blank(dir: &Path, size: &str, date: &str) -> Result<(PathBuf, bool), String> {
+    fs::create_dir_all(dir).map_err(|e| format!("キャンバスのフォルダを作れませんでした（{e}）"))?;
+    let sai2 = dir.join(format!("oekaki_{date}.sai2"));
+    if sai2.is_file() {
+        return Ok((sai2, false));
+    }
+    let psd = dir.join(format!("oekaki_{date}.psd"));
+    let (w, h, dpi) = crate::psd::size_of(size);
+    match fs::OpenOptions::new().write(true).create_new(true).open(&psd) {
+        Ok(mut out) => {
+            use std::io::Write;
+            if let Err(e) = out.write_all(&crate::psd::blank(w, h, dpi)) {
+                drop(out);
+                let _ = fs::remove_file(&psd);
+                return Err(format!("キャンバスを作れませんでした（{e}）"));
+            }
+            Ok((psd, true))
+        }
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok((psd, false)),
+        Err(e) => Err(format!("キャンバスを作れませんでした（{e}）")),
+    }
 }
 
 /// ひな形から、その日のキャンバスのパス（同じフォルダの oekaki_YYYY-MM-DD.拡張子）
@@ -96,6 +136,21 @@ pub fn start(settings: &Settings, date: &str) -> StartResult {
                 None
             }
         },
+        None if settings.canvas_auto => {
+            let dir = non_empty(&settings.canvas_dir).map(PathBuf::from).or_else(default_canvas_dir);
+            match dir.map(|d| prepare_blank(&d, &settings.canvas_size, date).map(|x| (x, d))) {
+                Some(Ok(((p, created), d))) => {
+                    r.created = created;
+                    r.canvas_dir = Some(d.to_string_lossy().into_owned());
+                    Some(p)
+                }
+                Some(Err(e)) => {
+                    r.notes.push(e);
+                    None
+                }
+                None => None,
+            }
+        }
         None => None,
     };
     let mut cmd = std::process::Command::new(exe_path);
@@ -282,6 +337,25 @@ mod tests {
         assert_eq!(a, b);
         assert_eq!(fs::read(&b).unwrap(), b"drawn");
         assert!(prepare_canvas(d.join("none.sai2").to_str().unwrap(), "2026-12-12").is_err());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn blank_canvas_is_made_once_per_day() {
+        let d = std::env::temp_dir().join(format!("oekaki-renshu-test-blank-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        let (a, created) = prepare_blank(&d, "fhd", "2026-12-15").unwrap();
+        assert!(created);
+        assert_eq!(a, d.join("oekaki_2026-12-15.psd"));
+        assert_eq!(&fs::read(&a).unwrap()[0..4], b"8BPS");
+        // 描いたあと、もう一度「始める」を押しても作り直さない
+        fs::write(&a, b"drawn").unwrap();
+        let (b, created) = prepare_blank(&d, "fhd", "2026-12-15").unwrap();
+        assert!(!created);
+        assert_eq!(fs::read(&b).unwrap(), b"drawn");
+        // SAI2 形式で保存し直していれば、そちらを開く
+        fs::write(d.join("oekaki_2026-12-15.sai2"), b"sai2").unwrap();
+        assert_eq!(prepare_blank(&d, "fhd", "2026-12-15").unwrap(), (d.join("oekaki_2026-12-15.sai2"), false));
         let _ = fs::remove_dir_all(&d);
     }
 

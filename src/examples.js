@@ -192,7 +192,7 @@ const Examples = (() => {
       s += poly(hline(r, a, b, { noise: 0.3 }), 'soft');
     }
     s += dot(S, 2.6, '#2f7d4f') + text(24, 178, '始点はそろえる', 'ok');
-    s += text(94, 46, '終わりは少し\nはみ出してよい', 'lbl');
+    s += text(26, 52, '終わりは少し\nはみ出してよい', 'lbl');
     const S2 = [182, 160], E2 = [300, 62];
     for (let i = 0; i < 8; i++) {
       const a = [S2[0] + (r() - 0.5) * 12, S2[1] + (r() - 0.5) * 12];
@@ -222,7 +222,7 @@ const Examples = (() => {
     s += text(196, 112, '× 点に合わせようと\nして揺れる', 'bad');
     s += dot([180, 170]) + dot([300, 128]);
     s += poly(hline(r, [180, 170], [297, 136], { noise: 0.25 }), 'ok');
-    s += text(196, 188, '○ 外れても、まっすぐならよい', 'ok');
+    s += text(184, 188, '○ 外れてもまっすぐならよい', 'ok');
     return s;
   };
 
@@ -388,7 +388,7 @@ const Examples = (() => {
     for (const [cx, cy, sc, yaw, pitch, roll] of specs) {
       s += drawBox(r, boxGeo({ yaw, pitch, roll, persp: 0.4, cx, cy, scale: sc, w: 1.2, h: 0.8, d: 1 }));
     }
-    s += text(214, 160, '手前は大きく、\n奥は小さく。\n重なりで前後を\nはっきりさせる', 'lbl');
+    s += text(214, 146, '手前は大きく、\n奥は小さく。\n重なりで前後を\nはっきりさせる', 'lbl');
     return s;
   };
 
@@ -439,7 +439,7 @@ const Examples = (() => {
     const hw = 15 * (1 - 0.72 * 0.93) * 1.9;
     s += poly([[base[0] - (dy / L) * hw, base[1] + (dx / L) * hw], tip, [base[0] + (dy / L) * hw, base[1] - (dx / L) * hw]], 'ink');
     s += poly(mid, 'ghost');
-    s += text(12, 112, '手前は太く', 'lbl') + text(240, 102, '奥へ行くほど細く', 'lbl');
+    s += text(12, 112, '手前は太く', 'lbl') + text(316, 118, '奥へ行くほど細く', 'lbl', 'end');
     s += text(156, 136, 'ねじれて裏返るところで\n向きの変化を見せる', 'acc');
     return s;
   };
@@ -525,7 +525,7 @@ const Examples = (() => {
     s += drawBox(r, hips) + drawBox(r, chest);
     s += poly(hline(r, [150, 40], [148, 50]), 'ink');
     s += `<circle cx="150" cy="27" r="13" fill="#fff"/>` + poly(ellipsePts(150, 27, 13, 13), 'ink') + poly(ellipsePts(150, 27, 13, 13 * 0.3, 0, 0, Math.PI, 20), 'ok');
-    s += text(226, 60, '胸は箱', 'lbl') + text(226, 120, '腰も箱\n（胸と向きを変える）', 'lbl') + text(20, 110, '腕と脚は\nソーセージ型', 'lbl');
+    s += text(226, 60, '胸は箱', 'lbl') + text(226, 120, '腰も箱\n（向きを変える）', 'lbl') + text(20, 110, '腕と脚は\nソーセージ型', 'lbl');
     return s;
   };
 
@@ -555,15 +555,22 @@ const Examples = (() => {
   function svg(id, cls = 'ex-svg') {
     const fn = FIGS[id];
     if (!fn) return '';
-    let seed = 7;
-    for (const ch of id) seed = (seed * 31 + ch.charCodeAt(0)) >>> 0;
-    const body = fn(rng(seed));
+    const body = fn(rng(seedOf(id)));
     return `<svg class="${cls}" viewBox="0 0 ${VW} ${VH}" xmlns="http://www.w3.org/2000/svg" role="img" font-family="inherit"><rect width="${VW}" height="${VH}" fill="#fffdf8"/>${body}</svg>`;
   }
   const notes = (id) => NOTES[id] || [];
   const forFree = (title) => FREE_FIG[title] || null;
 
-  return { has, svg, notes, forFree, ids: () => Object.keys(FIGS), homography, intersect };
+  /** 乱数の種（id ごとに決まる） */
+  function seedOf(id) {
+    let seed = 7;
+    for (const ch of id) seed = (seed * 31 + ch.charCodeAt(0)) >>> 0;
+    return seed;
+  }
+  // 動きで見る手順（demo.js）が、同じ形の計算を使う
+  const lib = { rng, seedOf, hline, ellipsePts, handEllipse, intersect, homography, ellipseInQuad, boxGeo, STY, COLORS, VW, VH };
+
+  return { has, svg, notes, forFree, ids: () => Object.keys(FIGS), homography, intersect, lib };
 })();
 
 if (typeof module !== 'undefined') module.exports = Examples;

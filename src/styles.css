@@ -556,8 +556,35 @@ body.in-session .today-grid .timer-card { grid-column: 2; }
 body.mini .more-tools { display: none; }
 
 /* お手本の図 */
-.fig-box { background: var(--paper); border-radius: var(--radius); padding: 14px 18px; width: min(760px, 100%); max-height: 100%; overflow-y: auto; }
+.fig-box { background: var(--paper); border-radius: var(--radius); padding: 14px 18px; width: min(1100px, 100%); max-height: 100%; overflow-y: auto; }
 .ex-svg.big { display: block; width: 100%; height: auto; border: 1px solid var(--line); border-radius: 8px; margin-bottom: 8px; }
 .ex-row { display: flex; align-items: flex-start; gap: 8px; border-top: 1px dashed var(--line); }
 .ex-row .ex { border-top: none; flex: 1; }
 .ex-fig-btn { margin-top: 6px; white-space: nowrap; }
+
+/* ---------- 動きで見る手順（demo.js） ---------- */
+.demo { display: flex; flex-direction: column; gap: 6px; }
+.demo-stage { position: relative; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; background: #fffdf8; }
+.demo-svg { display: block; width: 100%; height: auto; }
+.demo-cap { padding: 7px 10px; border-top: 1px solid var(--line); background: #f6f1e6; font-size: 14px; font-weight: bold; color: var(--ink); min-height: 1.6em; }
+.demo-bar { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+.demo-bar .demo-play { min-width: 84px; }
+.demo-slow { font-size: 12px; color: var(--muted); display: inline-flex; gap: 4px; align-items: center; margin-left: 4px; }
+.demo-steps { margin: 0; padding-left: 0; list-style: none; display: flex; flex-direction: column; gap: 2px; font-size: 12.5px; }
+.demo-steps li { padding: 3px 8px; border-radius: 6px; cursor: pointer; color: var(--muted); }
+.demo-steps li:hover { background: #efe9dd; }
+.demo-steps li.done { color: var(--ink); }
+.demo-steps li.current { background: #e3ecf8; color: var(--ink); font-weight: bold; }
+.now-demo { min-width: 0; max-width: max(320px, calc((100vh - 300px) * 1.6)); }
+/* 練習中は、お手本の動きを大きく（液タブとは別の画面に置く前提） */
+body.in-session .now-body { grid-template-columns: minmax(340px, 3fr) minmax(220px, 2fr); }
+body.in-session .now-body.no-fig { grid-template-columns: 1fr; }
+@media (max-width: 1100px) { body.in-session .now-body { grid-template-columns: minmax(0, 1fr); } }
+.fig-demo { margin: 0 auto 12px; max-width: max(360px, calc((100vh - 230px) * 1.6)); }
+.fig-demo .demo-cap { font-size: 16px; }
+.fig-sum { display: grid; grid-template-columns: minmax(0, 1fr) minmax(200px, .8fr); gap: 14px; align-items: start; }
+@media (max-width: 760px) { .fig-sum { grid-template-columns: minmax(0, 1fr); } }
+.monitor-list { display: flex; flex-direction: column; gap: 6px; margin: 6px 0 10px; }
+.monitor-title { font-size: 13px; font-weight: bold; }
+.monitor { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px; font-size: 13px; }
+.monitor.current { border-color: var(--accent); background: #eef3fa; }

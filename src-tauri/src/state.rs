@@ -78,8 +78,10 @@ pub struct Settings {
     pub sai2_exe: Option<String>,
     /// 練習用キャンバスのひな形（毎日これをコピーして開く）
     pub canvas_template: Option<String>,
-    /// 「始める」でミニ表示にする
+    /// 前の版の「始める」でミニ表示にする（今は session_mini を使う。液タブとは別の画面に置く前提で、既定はしない）
     pub mini_on_start: bool,
+    /// 「始める」でタイマーだけの小さな窓にする（画面が1つのとき向け）
+    pub session_mini: bool,
     /// 模写したい絵を集めたフォルダ（Google ドライブ for デスクトップのフォルダなど）
     pub copy_dir: Option<String>,
     /// 模写の候補を出すフォルダ（絵師ごとのフォルダ名）。空ならすべて
@@ -88,6 +90,12 @@ pub struct Settings {
     pub fixed_seeded: bool,
     /// 今日の画面で選んだ、描く時間（分）。メニューはこの時間で組む
     pub plan_min: u32,
+    /// ひな形が無いとき、白紙のキャンバス（PSD）をその日の分だけ作って開く
+    pub canvas_auto: bool,
+    /// 白紙のキャンバスの大きさ（a4l / a4p / b5l / sq / fhd。psd.rs）
+    pub canvas_size: String,
+    /// 白紙のキャンバスを作るフォルダ。無ければ ピクチャ\お絵描き練習
+    pub canvas_dir: Option<String>,
 }
 
 impl Default for Settings {
@@ -108,10 +116,14 @@ impl Default for Settings {
             sai2_exe: None,
             canvas_template: None,
             mini_on_start: true,
+            session_mini: false,
             copy_dir: None,
             copy_group: String::new(),
             fixed_seeded: false,
             plan_min: 30,
+            canvas_auto: true,
+            canvas_size: "a4l".into(),
+            canvas_dir: None,
         }
     }
 }
@@ -419,6 +431,7 @@ mod tests {
         assert_eq!(s.settings.min_minutes, 2);
         assert_eq!(s.settings.reminder_time, "21:00");
         assert!(s.settings.mini_on_start);
+        assert!(!s.settings.session_mini);
         assert_eq!(s.settings.copy_dir, None);
         let day = &s.days["2026-12-11"];
         assert!(day.practiced() && day.settled());

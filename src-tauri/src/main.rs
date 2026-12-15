@@ -4,8 +4,10 @@
 mod artworks;
 mod habit;
 mod reference;
+mod psd;
 mod sai2;
 mod state;
+mod winpos;
 
 use artworks::{Artwork, WatchState};
 use habit::HabitState;
@@ -22,6 +24,12 @@ use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut,
 
 // フォルダの読み取りなど時間がかかりうる処理は、画面（UIスレッド）を固めないよう
 // async コマンド＋spawn_blocking で別スレッドで動かす。
+
+/// メイン窓の位置と大きさを覚える（次の起動で同じ画面に出す）
+#[tauri::command]
+fn save_main_geom(app: AppHandle, geom: winpos::MainGeom) -> Result<(), String> {
+    winpos::save(&app, &geom)
+}
 
 #[tauri::command]
 async fn load_state(app: AppHandle) -> Result<AppState, String> {
@@ -131,11 +139,21 @@ async fn scan_folder(app: AppHandle, dir: String) -> Result<Vec<Artwork>, String
 #[tauri::command]
 async fn start_drawing(app: AppHandle) -> Result<sai2::StartResult, String> {
     let hs = app.state::<HabitState>();
-    let settings = hs.state.lock().unwrap().as_ref().map(|s| s.settings.clone()).unwrap_or_default();
+    let mut settings = hs.state.lock().unwrap().as_ref().map(|s| s.settings.clone()).unwrap_or_default();
     let date = habit::today_key(&chrono::Local::now());
-    tauri::async_runtime::spawn_blocking(move || sai2::start(&settings, &date))
-        .await
-        .map_err(|e| e.to_string())
+    tauri::async_runtime::spawn_blocking(move || {
+        // SAI2 の場所が未設定なら、よくある場所から探して使う（見つけた場所は画面側が設定に覚える）
+        let mut found = None;
+        if settings.sai2_exe.as_deref().map(str::trim).unwrap_or("").is_empty() {
+            found = sai2::detect();
+            settings.sai2_exe = found.clone();
+        }
+        let mut r = sai2::start(&settings, &date);
+        r.found_exe = found;
+        r
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -223,6 +241,8 @@ fn main() {
             app.state::<HabitState>().tray_ok.store(tray_ok, Ordering::SeqCst);
             // メイン窓は隠した状態で作られる。自動起動のとき以外は出す
             // （トレイのアイコンを作れなかったときは、見えなくならないよう自動起動でも出す）
+            // 前回の画面・位置に戻してから出す（液タブとは別の画面に置いて使う前提）
+            winpos::restore(app.handle());
             if !tray_ok || !std::env::args().any(|a| a == habit::AUTOSTART_ARG) {
                 habit::show_main(app.handle());
             }
@@ -283,6 +303,7 @@ fn main() {
             reminder_action,
             get_autostart,
             set_autostart,
+            save_main_geom,
             quit_app
         ])
         .run(tauri::generate_context!())

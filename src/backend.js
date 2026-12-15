@@ -36,8 +36,30 @@ const Backend = (() => {
       /** ミニ表示から戻すために、大きさ・位置・最大化を覚えておく */
       getWindowState: async () => {
         const w = win();
-        const [size, pos, scale, maximized] = await Promise.all([w.innerSize(), w.outerPosition(), w.scaleFactor(), w.isMaximized()]);
-        return { w: size.width / scale, h: size.height / scale, x: pos.x, y: pos.y, maximized };
+        const [size, pos, scale, maximized, minimized] = await Promise.all([w.innerSize(), w.outerPosition(), w.scaleFactor(), w.isMaximized(), w.isMinimized()]);
+        return { w: size.width / scale, h: size.height / scale, x: pos.x, y: pos.y, maximized, minimized };
+      },
+      /** 窓が動いた・大きさが変わったら cb() */
+      onMovedResized: async (cb) => {
+        const w = win();
+        await w.onMoved(cb);
+        await w.onResized(cb);
+      },
+      saveMainGeom: (geom) => T.core.invoke('save_main_geom', { geom }),
+      /** 画面の一覧。{ name, x, y, w, h（物理ピクセル）, scale, current, primary } */
+      monitors: async () => {
+        const W = T.window;
+        const [all, cur, pri] = await Promise.all([W.availableMonitors(), W.currentMonitor(), W.primaryMonitor()]);
+        const same = (a, b) => a && b && a.position.x === b.position.x && a.position.y === b.position.y;
+        return all.map((m) => ({ name: m.name || '', x: m.position.x, y: m.position.y, w: m.size.width, h: m.size.height, scale: m.scaleFactor, current: same(m, cur), primary: same(m, pri) }));
+      },
+      /** その画面に窓を移して、最大化する */
+      moveToMonitor: async (m) => {
+        const w = win();
+        const PhysicalPosition = (T.dpi && T.dpi.PhysicalPosition) || T.window.PhysicalPosition;
+        if (await w.isMaximized()) await w.unmaximize();
+        await w.setPosition(new PhysicalPosition(m.x + 60, m.y + 60));
+        await w.maximize();
       },
       restoreWindowState: async (st) => {
         const w = win();
@@ -116,6 +138,10 @@ const Backend = (() => {
     setSize: async () => {},
     getWindowState: async () => null,
     restoreWindowState: async () => {},
+    onMovedResized: async () => {},
+    saveMainGeom: async () => {},
+    monitors: async () => [],
+    moveToMonitor: async () => {},
     attention: async () => {},
     onCloseRequested: async () => {},
     hide: async () => {},

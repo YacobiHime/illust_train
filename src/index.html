@@ -274,21 +274,40 @@
         </div>
         <div class="card settings">
           <h2>SAI2</h2>
-          <p class="note">「始める」を押したときに、SAI2も一緒に開きます。もう起動していれば前に出すだけです。</p>
+          <p class="note">「始める」を押すと、SAI2 をその日のキャンバスで開きます（もう起動していれば前に出すだけ）。SAI2 の場所が未設定なら、よくある場所から自動で探します。</p>
           <div class="folder-row">
             <span class="muted">SAI2の場所：</span>
             <span id="sai2-exe" class="path">未設定</span>
             <button class="small" data-action="pick-sai2">選ぶ</button>
             <button class="small ghost" data-action="detect-sai2">自動で探す</button>
           </div>
+          <label class="check"><input type="checkbox" id="set-canvas-auto"> 白紙のキャンバスを毎日自動で作って開く（PSD。レイヤーは白い用紙と透明な線画の2枚）</label>
           <div class="folder-row">
-            <span class="muted">練習用キャンバスのひな形：</span>
+            <span class="muted">大きさ：</span>
+            <select id="set-canvas-size">
+              <option value="a4l">A4 横（4093×2894・350dpi）</option>
+              <option value="a4p">A4 縦（2894×4093・350dpi）</option>
+              <option value="b5l">B5 横（3583×2508・350dpi）</option>
+              <option value="sq">正方形（3000×3000・350dpi）</option>
+              <option value="fhd">画面と同じくらい（1920×1080・軽い）</option>
+            </select>
+          </div>
+          <div class="folder-row">
+            <span class="muted">作る場所：</span>
+            <span id="canvas-dir" class="path"></span>
+            <button class="small" data-action="pick-canvas-dir">選ぶ</button>
+            <button class="small ghost" data-action="reset-canvas-dir">既定に戻す</button>
+          </div>
+          <p class="note">毎日「oekaki_日付.psd」を作って開きます（同じ日は同じファイル）。SAI2 で「名前を付けて保存」で .sai2 にした日は、そちらを開きます。PNG を同じフォルダへ書き出すと、作品の画面に日付ごとに並びます（作品の画面のフォルダが未設定なら、このフォルダにします）。</p>
+          <button class="small" data-action="try-sai2">今日のキャンバスで SAI2 を開いてみる</button>
+          <div class="folder-row">
+            <span class="muted">自分で作ったひな形（あればこちらを使う）：</span>
             <span id="canvas-template" class="path">未設定（SAI2だけ開く）</span>
             <button class="small" data-action="pick-canvas">選ぶ</button>
             <button class="small ghost" data-action="clear-canvas">外す</button>
           </div>
-          <p class="note">SAI2で白紙のキャンバスを作って保存したファイルを選ぶと、毎日それをコピーした「oekaki_日付.sai2」を同じフォルダに作って開きます（同じ日は同じファイルを開きます）。書き出すPNGの名前にも日付が入るので、作品の画面で日付ごとに並びます。</p>
-          <label class="check"><input type="checkbox" id="set-mini-start"> 始めたら、タイマーをミニ表示にする</label>
+          <p class="note">SAI2 で好きな設定の白紙キャンバスを作って保存したファイルを選ぶと、上の白紙の代わりに、毎日それをコピーした「oekaki_日付.sai2」を同じフォルダに作って開きます。</p>
+          <label class="check"><input type="checkbox" id="set-mini-start"> 始めたら、タイマーだけの小さな窓にする（画面が1つしかないとき向け。ふだんは、液タブとは別の画面にこのアプリを置いて、お手本の動きとタイマーを見ながら描きます）</label>
         </div>
         <div class="card settings">
           <h2>模写用フォルダ</h2>
@@ -309,6 +328,8 @@
           <label class="check"><input type="checkbox" id="set-sound"> 区切りで音を鳴らす</label>
           <button class="small" data-action="test-sound">音を試す</button>
           <h2>ウィンドウ</h2>
+          <p class="note">このアプリは、液タブとは別の画面に置いて、お手本の動きとタイマーを見ながら描く前提です。置いた画面と位置は覚えておき、次に起動したときも同じところに出ます。</p>
+          <div id="monitor-list" class="monitor-list"></div>
           <label class="check"><input type="checkbox" id="set-ontop"> 常に手前に表示する</label>
           <p class="note">「ミニ表示」にすると、タイマーだけの小さな窓になって常に手前に出ます。SAI2の横に置いて使えます。</p>
         </div>
@@ -358,6 +379,7 @@
   <script src="guide.js"></script>
   <script src="plan.js"></script>
   <script src="examples.js"></script>
+  <script src="demo.js"></script>
   <script src="headdrill.js"></script>
   <script src="backend.js"></script>
   <script src="inkcheck.js"></script>
