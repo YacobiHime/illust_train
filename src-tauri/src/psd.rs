@@ -1,5 +1,7 @@
 //! 白紙のキャンバス（PSD）を作る。SAI2 で開ける形にする：
-//! レイヤーは2枚（下が白い「paper」、上が透明な「lines」）、解像度つき。
+//! レイヤーは2枚（下が白い「用紙」、上が透明な「線画（ここに描く）」）、解像度つき。
+//! 開いたときに線画のレイヤーが選ばれているようにし（画像リソース 0x0400）、用紙は不透明度保護にする
+//! （用紙に描いてしまっても、消しゴムで白が抜けて透明にならないように）。
 //! 画素は PackBits（RLE）で縮めるので、A4・350dpi でも数MBで済む。
 
 /// キャンバスの大きさの候補（設定の canvas_size）。幅・高さ（ピクセル）と dpi
@@ -51,6 +53,28 @@ fn pascal_padded(name: &str, multiple: usize) -> Vec<u8> {
     v
 }
 
+/// レイヤーの追加情報（8BIM・キー・長さ・中身。中身は偶数バイトにそろえる）
+fn layer_info(key: &[u8; 4], data: &[u8]) -> Vec<u8> {
+    let mut v = Vec::with_capacity(12 + data.len() + 1);
+    v.extend_from_slice(b"8BIM");
+    v.extend_from_slice(key);
+    let padded = data.len() + data.len() % 2;
+    v.extend_from_slice(&(padded as u32).to_be_bytes());
+    v.extend_from_slice(data);
+    v.resize(12 + padded, 0);
+    v
+}
+
+/// レイヤーの名前（日本語）：文字数と UTF-16（ビッグエンディアン）
+fn unicode_name(s: &str) -> Vec<u8> {
+    let units: Vec<u16> = s.encode_utf16().collect();
+    let mut v = (units.len() as u32).to_be_bytes().to_vec();
+    for u in units {
+        v.extend_from_slice(&u.to_be_bytes());
+    }
+    v
+}
+
 /// 白紙のキャンバスの PSD（幅・高さはピクセル、1〜30000）
 pub fn blank(width: u32, height: u32, dpi: u32) -> Vec<u8> {
     let (width, height) = (width.clamp(1, 30000), height.clamp(1, 30000));
@@ -77,15 +101,21 @@ pub fn blank(width: u32, height: u32, dpi: u32) -> Vec<u8> {
         res.extend_from_slice(&1u16.to_be_bytes()); // ピクセル/インチ
         res.extend_from_slice(&1u16.to_be_bytes()); // 単位：インチ
     }
+    // 選ばれているレイヤー（0x0400。下から数えて何枚目か）：線画
+    res.extend_from_slice(b"8BIM");
+    res.extend_from_slice(&0x0400u16.to_be_bytes());
+    res.extend_from_slice(&[0, 0]);
+    res.extend_from_slice(&2u32.to_be_bytes());
+    res.extend_from_slice(&1u16.to_be_bytes());
     f.extend_from_slice(&(res.len() as u32).to_be_bytes());
     f.extend_from_slice(&res);
 
     // ---- レイヤー ----
-    // (名前, 不透明度の値, 色の値)。最初が一番下
-    let layers = [("paper", 255u8, 255u8), ("lines", 0u8, 255u8)];
+    // (名前, 画面に出る名前, 不透明度の値, 色の値, 不透明度保護)。最初が一番下
+    let layers = [("paper", "用紙", 255u8, 255u8, true), ("lines", "線画（ここに描く）", 0u8, 255u8, false)];
     let mut records = Vec::new();
     let mut pixels = Vec::new();
-    for (name, alpha, color) in layers {
+    for (name, shown, alpha, color, protect) in layers {
         records.extend_from_slice(&0i32.to_be_bytes()); // 上
         records.extend_from_slice(&0i32.to_be_bytes()); // 左
         records.extend_from_slice(&(height as i32).to_be_bytes()); // 下
@@ -100,12 +130,15 @@ pub fn blank(width: u32, height: u32, dpi: u32) -> Vec<u8> {
             pixels.extend_from_slice(&data);
         }
         records.extend_from_slice(b"8BIMnorm");
-        records.extend_from_slice(&[255, 0, 0, 0]); // 不透明度・クリッピング・フラグ（表示）・予備
+        // 不透明度・クリッピング・フラグ（1 = 不透明度保護。表示はする）・予備
+        records.extend_from_slice(&[255, 0, protect as u8, 0]);
         let name = pascal_padded(name, 4);
-        records.extend_from_slice(&((8 + name.len()) as u32).to_be_bytes());
+        let extra = [layer_info(b"luni", &unicode_name(shown)), layer_info(b"lspf", &(protect as u32).to_be_bytes())].concat();
+        records.extend_from_slice(&((8 + name.len() + extra.len()) as u32).to_be_bytes());
         records.extend_from_slice(&0u32.to_be_bytes()); // レイヤーマスクなし
         records.extend_from_slice(&0u32.to_be_bytes()); // 合成範囲なし
         records.extend_from_slice(&name);
+        records.extend_from_slice(&extra);
     }
     let mut info = Vec::new();
     info.extend_from_slice(&(layers.len() as i16).to_be_bytes());
@@ -561,6 +594,13 @@ mod tests {
         let res_len = u32at(&b, i);
         assert_eq!(&b[i + 4..i + 8], b"8BIM");
         assert_eq!(u32at(&b, i + 4 + 12), 350 << 16);
+        // 2つ目のリソース：選ばれているレイヤー（0x0400）＝ 下から2枚目（線画）
+        let r2 = i + 4 + 12 + 16;
+        assert_eq!(&b[r2..r2 + 4], b"8BIM");
+        assert_eq!(u16at(&b, r2 + 4), 0x0400);
+        assert_eq!(u32at(&b, r2 + 8), 2);
+        assert_eq!(u16at(&b, r2 + 12), 1);
+        assert_eq!(res_len, 12 + 16 + 12 + 2);
         i += 4 + res_len;
         let lm_len = u32at(&b, i);
         let lm_end = i + 4 + lm_len;
@@ -573,6 +613,9 @@ mod tests {
         j += 2;
         let mut chan_lens = Vec::new();
         let mut names = Vec::new();
+        let mut shown = Vec::new();
+        let mut flags = Vec::new();
+        let mut locks = Vec::new();
         for _ in 0..count {
             assert_eq!(u32at(&b, j + 8), h as usize);
             assert_eq!(u32at(&b, j + 12), w as usize);
@@ -583,6 +626,7 @@ mod tests {
                 j += 6;
             }
             assert_eq!(&b[j..j + 8], b"8BIMnorm");
+            flags.push(b[j + 10]);
             j += 12;
             let extra = u32at(&b, j);
             let e = j + 4;
@@ -590,9 +634,31 @@ mod tests {
             assert_eq!(u32at(&b, e + 4), 0);
             let nl = b[e + 8] as usize;
             names.push(String::from_utf8(b[e + 9..e + 9 + nl].to_vec()).unwrap());
+            // 追加情報：luni（日本語の名前）と lspf（保護）
+            let mut a = e + 8 + (nl + 1).div_ceil(4) * 4;
+            while a < e + extra {
+                assert_eq!(&b[a..a + 4], b"8BIM");
+                let key = &b[a + 4..a + 8];
+                let len = u32at(&b, a + 8);
+                assert_eq!(len % 2, 0);
+                let d = &b[a + 12..a + 12 + len];
+                if key == b"luni" {
+                    let n = u32at(d, 0);
+                    let units: Vec<u16> = (0..n).map(|k| u16at(d, 4 + k * 2) as u16).collect();
+                    shown.push(String::from_utf16(&units).unwrap());
+                } else if key == b"lspf" {
+                    locks.push(u32at(d, 0));
+                }
+                a += 12 + len;
+            }
+            assert_eq!(a, e + extra);
             j = e + extra;
         }
         assert_eq!(names, ["paper", "lines"]);
+        assert_eq!(shown, ["用紙", "線画（ここに描く）"]);
+        // 用紙だけ不透明度保護（消しゴムで白が抜けない）
+        assert_eq!(flags, [1, 0]);
+        assert_eq!(locks, [1, 0]);
         // 各チャンネル：圧縮の種類・行の表・画素。読み戻すと、白い用紙と透明な線画
         let expect = [255u8, 255, 255, 255, 0, 255, 255, 255];
         for (k, len) in chan_lens.iter().enumerate() {
@@ -621,8 +687,19 @@ mod tests {
         assert_eq!(size_of("a4l"), (4093, 2894, 350));
         assert_eq!(size_of("a4p"), (2894, 4093, 350));
         assert_eq!(size_of("unknown"), size_of("a4l"));
-        // A4・350dpi でも数MB
-        let (w, h, d) = size_of("a4l");
-        assert!(blank(w, h, d).len() < 4_000_000);
+        // どの大きさも、同じ作り（線画が選ばれる・用紙は保護）で、数MBに収まる
+        let count = |b: &[u8], pat: &[u8]| b.windows(pat.len()).filter(|w| *w == pat).count();
+        for name in ["a4l", "a4p", "b5l", "sq", "fhd"] {
+            let (w, h, d) = size_of(name);
+            let b = blank(w, h, d);
+            assert!(b.len() < 4_000_000, "{name}");
+            let head = &b[..200];
+            assert_eq!(count(head, &[b'8', b'B', b'I', b'M', 0x04, 0x00, 0, 0, 0, 0, 0, 2, 0, 1]), 1, "{name}");
+            assert_eq!(count(&b, b"8BIMlspf"), 2, "{name}");
+            assert_eq!(count(&b, b"8BIMluni"), 2, "{name}");
+            let img = decode(&b).unwrap();
+            assert_eq!((img.w, img.h), (w, h));
+            assert!(img.is_blank(), "{name}");
+        }
     }
 }
