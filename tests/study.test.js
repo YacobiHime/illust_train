@@ -209,3 +209,35 @@ test('模写用フォルダ：前の1つだけの設定を移し、選んだフ�
   assert.strictEqual(offer.length, 3);
   assert.strictEqual(new Set(offer.map((p) => p.split('\\').slice(0, -1).join('\\'))).size, 3);
 });
+
+test('項目ごとのキャンバスの名前から、作品の種類', () => {
+  assert.strictEqual(Study.kindFromName('oekaki_2026-12-16_課題.psd'), 'drill');
+  assert.strictEqual(Study.kindFromName('sub/oekaki_2026-12-16_ウォームアップ.sai2'), 'warmup');
+  assert.strictEqual(Study.kindFromName('oekaki_2026-12-16_自由描き.png'), 'free');
+  assert.strictEqual(Study.kindFromName('oekaki_2026-12-16_自由描き'), 'free');
+  // 1日1枚のキャンバス・ほかの絵は分からない
+  assert.strictEqual(Study.kindFromName('oekaki_2026-12-16.psd'), '');
+  assert.strictEqual(Study.kindFromName('2026-12-16_課題メモ.png'), '');
+  assert.strictEqual(Study.kindFromName(''), '');
+});
+
+test('今日の絵と、同じ種類の1週間前・1か月前の絵', () => {
+  const it = (date, name) => ({ date, rel: name, path: `C:\\a\\${name}` });
+  const items = [
+    it('2026-12-16', 'oekaki_2026-12-16_課題.psd'),
+    it('2026-12-16', 'oekaki_2026-12-16_自由描き.psd'),
+    it('2026-12-10', 'oekaki_2026-12-10_課題.psd'), // 6日前
+    it('2026-12-08', 'oekaki_2026-12-08_課題.psd'), // 8日前（7日に同じくらい近い→先に見つけた6日前）
+    it('2026-12-02', 'oekaki_2026-12-02_課題.psd'), // 14日前（1週間の範囲の外）
+    it('2026-11-15', 'oekaki_2026-11-15_課題.psd'), // 31日前
+    it('2026-11-18', 'oekaki_2026-11-18_ウォームアップ.psd'),
+    it('2026-10-01', 'oekaki_2026-10-01_自由描き.psd'), // 76日前（1か月の範囲の外）
+  ];
+  const r = Study.comparePicks(items, '2026-12-16', (i) => Study.kindFromName(i.rel));
+  assert.deepStrictEqual(r.map((x) => x.kind), ['drill', 'free']); // 今日描いた種類だけ。課題が先
+  assert.strictEqual(r[0].week.date, '2026-12-10');
+  assert.strictEqual(r[0].month.date, '2026-11-15');
+  assert.strictEqual(r[1].week, null);
+  assert.strictEqual(r[1].month, null);
+  assert.deepStrictEqual(Study.comparePicks([], '2026-12-16', () => 'drill'), []);
+});

@@ -138,7 +138,46 @@ const Habit = (() => {
     return Object.values(days).reduce((a, d) => a + (Number(d.draw_sec) || 0), 0);
   }
 
+  /**
+   * 1週間のまとめ（記録の画面の「今週」）。monday … その週の月曜。
+   * extra … { items（作品の一覧）, kindOf（作品の種類）, mistakes（模写・記憶で描いた記録）, inkChecks（線・楕円のチェック） }
+   */
+  function weekSummary(days, monday, extra = {}) {
+    const keys = weekKeys(monday);
+    const inWeek = (k) => typeof k === 'string' && k >= keys[0] && k <= keys[6];
+    const mins = (k) => Math.round((Number((days[k] || {}).draw_sec) || 0) / 60);
+    const perDay = keys.map((k) => {
+      const d = days[k] || {};
+      return { key: k, min: mins(k), checks: Object.values(d.checks || {}).filter(Boolean).length, practiced: practiced(d), rest: rested(d) };
+    });
+    const prevKeys = weekKeys(addDaysKey(monday, -7));
+    const sum = (ks, f) => ks.reduce((a, k) => a + f(k), 0);
+    const art = { warmup: 0, drill: 0, free: 0, copy: 0, other: 0 };
+    let artTotal = 0;
+    for (const it of extra.items || []) {
+      if (!it || !inWeek(it.date)) continue;
+      artTotal++;
+      const k = extra.kindOf ? extra.kindOf(it) : '';
+      art[k in art ? k : 'other']++;
+    }
+    const ms = (extra.mistakes || []).filter((m) => m && inWeek(m.date));
+    return {
+      keys, perDay,
+      minutes: sum(keys, mins),
+      prevMinutes: sum(prevKeys, mins),
+      practicedDays: perDay.filter((p) => p.practiced).length,
+      art, artTotal,
+      copies: ms.filter((m) => m.kind === 'copy').length,
+      memories: ms.filter((m) => m.kind === 'memory').length,
+      inkChecks: Object.values(extra.inkChecks || {}).filter((c) => c && inWeek(c.date)).length,
+      gestures: sum(keys, (k) => Number((days[k] || {}).gestures) || 0),
+      heads: sum(keys, (k) => Number((days[k] || {}).heads) || 0),
+      sessions: sum(keys, (k) => Number((days[k] || {}).sessions) || 0),
+    };
+  }
+
   return {
+    weekSummary,
     TICKETS_PER_WEEK, dateKey, parseKey, addDaysKey, weekStart, weekKeys,
     practiced, rested, firstDay, clampGoal, week, weekStreak, longestWeekStreak,
     ticketsLeft, canUseTicket, moodStats, latestNext, drawSeconds,

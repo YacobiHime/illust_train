@@ -211,7 +211,18 @@
         <header class="page-head">
           <h1>記録</h1>
         </header>
+        <div class="card week-card">
+          <div class="card-head">
+            <h2 id="week-title">今週</h2>
+            <span class="week-nav">
+              <button class="small ghost" data-action="week-prev" title="前の週">◀ 前の週</button>
+              <button class="small ghost" data-action="week-next" title="次の週">次の週 ▶</button>
+            </span>
+          </div>
+          <div id="week-summary"></div>
+        </div>
         <div class="card">
+          <h2>これまで</h2>
           <div id="stats" class="stats"></div>
           <div id="heatmap" class="heatmap"></div>
           <div class="legend"><span class="muted">少ない</span><i class="l0"></i><i class="l1"></i><i class="l2"></i><i class="l3"></i><i class="l4"></i><span class="muted">多い（チェックの数）</span>
@@ -298,6 +309,7 @@
             <button class="small ghost" data-action="reset-canvas-dir">既定に戻す</button>
           </div>
           <p class="note">毎日「oekaki_日付.psd」を作って開きます（同じ日は同じファイル）。SAI2 で「名前を付けて保存」で .sai2 にした日は、そちらを開きます。PNG を同じフォルダへ書き出すと、作品の画面に日付ごとに並びます（作品の画面のフォルダが未設定なら、このフォルダにします）。</p>
+          <label class="check"><input type="checkbox" id="set-canvas-per-item"> メニューの項目ごとに別のキャンバスにする（<code>oekaki_日付_ウォームアップ.psd</code>・<code>_課題</code>・<code>_自由描き</code>。区切りで保存したあと、次の項目のキャンバスを SAI2 で開く。作品の画面で種類が自動で付く）</label>
           <label class="check"><input type="checkbox" id="set-auto-save"> メニューの区切りと「今日はここまで」で、SAI2 に保存させる（Ctrl+S を送る。SAI2 かこのアプリを使っているときだけ。今日のキャンバス以外の絵を開いているときはしない）</label>
           <button class="small" data-action="try-sai2">今日のキャンバスで SAI2 を開いてみる</button>
           <div class="folder-row">

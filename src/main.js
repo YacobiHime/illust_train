@@ -38,7 +38,7 @@ const defaultState = () => ({
     weekly_target: 5, min_minutes: 2,
     reminder_on: false, reminder_time: '21:00', reminder_cue: '',
     sai2_exe: null, canvas_template: null, session_mini: false,
-    canvas_auto: true, canvas_size: 'a4l', canvas_dir: null, auto_save: true,
+    canvas_auto: true, canvas_size: 'a4l', canvas_dir: null, auto_save: true, canvas_per_item: true,
     copy_dir: null, copy_group: '', copy_dirs: [], copy_sel: [],
     fixed_seeded: false,
     plan_min: 30,
@@ -298,7 +298,9 @@ function startPause() {
  */
 function finishPhase(byTime, lateMs = 0) {
   const p = T.phases[T.idx];
-  autoSave();
+  // 保存して、次の項目が別のキャンバスなら、それを開く
+  const nx = T.phases[T.idx + 1];
+  autoSave(nx && nx.key !== p.key ? nx.key : null);
   const wasRunning = T.running;
   const tooLate = byTime && lateMs > LATE_LIMIT_MS;
   const credit = byTime && !tooLate;
@@ -546,6 +548,7 @@ function renderStart() {
     <div class="start-head"><h2>✓ ${past ? `${esc(jpDate(key))}の分はOK` : '今日はOK'}</h2><span class="muted">${mins ? `タイマーで${mins}分描きました` : ''}</span>
       ${past ? '<button class="link small" data-action="review-close">今日の画面にする</button>' : ''}</div>
     ${after}
+    ${pastCompareHtml(key)}
     <label class="field-label" for="next-input">次に描く最初の1枚（決めておくと、次に始めるのが楽になります）</label>
     <input id="next-input" type="text" maxlength="100" placeholder="例：箱を3つ／好きなキャラの顔を正面から" value="${esc(rec.next || '')}">
     <div class="start-foot">
@@ -554,6 +557,48 @@ function renderStart() {
       ${FixedView.startLine(true)}
     </div>
     ${rec.mood_after ? moodSummary() : ''}`;
+}
+
+/**
+ * 描き終えたあと：その日の絵と、同じ種類の1週間前・1か月前の絵を並べる（作品のフォルダから）。
+ * 押すと作品の画面で2枚を大きく見比べる
+ */
+let pastCmpLoading = false;
+function pastCompareHtml(key) {
+  if (!Backend.isTauri || !S.settings.watch_dir) return '';
+  if (!G.items.length && !pastCmpLoading) {
+    pastCmpLoading = true;
+    loadGallery().catch(() => {}).finally(() => { pastCmpLoading = false; if (G.items.length) renderStart(); });
+    return '';
+  }
+  const rows = Study.comparePicks(G.items, key, kindOf);
+  if (!rows.length) {
+    return '<p class="note past-note">保存したこの日の絵が作品のフォルダに出ると、ここに1週間前・1か月前の同じ種類の絵と並べます。</p>';
+  }
+  // todayRel … 比べる相手（今日の絵）。今日の絵そのもののマスでは空
+  const cell = (item, label, todayRel) => {
+    if (!item) {
+      return `<div class="pc-cell empty"><span class="pc-label">${label}</span><span class="muted">まだありません</span></div>`;
+    }
+    const d = parseKey(item.date);
+    const date = `${d.getMonth() + 1}月${d.getDate()}日`;
+    const attrs = todayRel ? `data-action="pc-compare" data-a="${esc(item.rel)}" data-b="${esc(todayRel)}"` : `data-action="open-art" data-rel="${esc(item.rel)}"`;
+    return `<button class="pc-cell" ${attrs} title="${todayRel ? 'この日の絵と大きく見比べる' : ''}">
+        <img loading="lazy" src="${esc(artSrc(item))}" alt="">
+        <span class="pc-label">${label}<span class="muted">（${date}）</span></span>
+      </button>`;
+  };
+  const kindName = (k) => (ART_KINDS.find((x) => x.id === k) || {}).label || k;
+  return `<div class="past-cmp">
+      <h3>前の自分と比べる</h3>
+      ${rows.map((r) => `<div class="pc-row">
+        <div class="pc-kind">${esc(kindName(r.kind))}</div>
+        ${cell(r.month, '1か月前', r.today.rel)}
+        ${cell(r.week, '1週間前', r.today.rel)}
+        ${cell(r.today, key === todayKey ? '今日' : 'この日', '')}
+      </div>`).join('')}
+      <p class="note">昔の絵を押すと、作品の画面で並べて大きく見られます。線のふるえ・形の取り方・迷い線の数など、1つだけ違いを探してみてください。</p>
+    </div>`;
 }
 
 /** 今日記憶で描く絵があれば、そのボタン（終えたあとのカード用） */
@@ -582,7 +627,7 @@ async function startSession(mood) {
   renderStart();
   if (Backend.isTauri) {
     try {
-      const r = await Backend.startDrawing();
+      const r = await Backend.startDrawing(currentPart());
       await afterSai2Start(r);
     } catch (e) {
       toast('SAI2 を開けませんでした：' + e);
@@ -591,21 +636,41 @@ async function startSession(mood) {
   if (S.settings.session_mini && !document.body.classList.contains('mini')) await toggleMini();
 }
 
-/** 区切りと終わりに、SAI2 で保存させる（Ctrl+S）。保存した絵は作品の画面に出る */
+/** いまの項目（チェックリストの key：warmup / drill / free）。項目ごとのキャンバスの名前に使う */
+function currentPart() {
+  const p = T.phases[T.idx];
+  return p ? p.key : null;
+}
+
+/** キャンバスの名前の項目（「課題」など） */
+const PART_LABEL = { warmup: 'ウォームアップ', drill: '課題', free: '自由描き' };
+
+/**
+ * 区切りと終わりに、SAI2 で保存させる（Ctrl+S）。保存した絵は作品の画面に出る。
+ * next … 次の項目（別のキャンバスにするとき）。保存できたら、次の項目のキャンバスを SAI2 で開く
+ */
 let lastAutoSave = 0;
-function autoSave() {
+function autoSave(next) {
   if (!Backend.isTauri || !S.settings.auto_save || !S.settings.sai2_exe) return;
-  if (Date.now() - lastAutoSave < 5000) return; // 続けて押されたときは1回だけ
+  // 続けて押されたときは1回だけ（次のキャンバスを開くときは、もう一度保存する）
+  if (!next && Date.now() - lastAutoSave < 5000) return;
   lastAutoSave = Date.now();
-  writeNow().then(() => Backend.saveSai2()).then((r) => {
+  writeNow().then(() => Backend.saveSai2()).then(async (r) => {
+    if (r.saved && next && S.settings.canvas_per_item && PART_LABEL[next]) {
+      // 保存が終わるのを少し待ってから、次の項目のキャンバスを開く
+      await new Promise((res) => setTimeout(res, 900));
+      const o = await Backend.startDrawing(next);
+      await afterSai2Start(o, '保存して、');
+      return;
+    }
     if (r.saved) toast('SAI2 で保存しました（Ctrl+S）');
     else if (r.reason === 'other_doc') toast('SAI2 で今日のキャンバス以外の絵を開いているので、自動では保存しませんでした');
-    else if (r.reason === 'other_app') toast('ほかのアプリを使っていたので、SAI2 の自動保存はしませんでした');
+    else if (r.reason === 'other_app') toast('ほかのアプリを使っていたので、SAI2 の自動保存と次のキャンバスを開くのはしませんでした');
   }).catch(() => {});
 }
 
 /** SAI2 を開いたあと：見つけた場所・作ったキャンバスのフォルダを覚えて、知らせる */
-async function afterSai2Start(r) {
+async function afterSai2Start(r, lead = '') {
   const msgs = [];
   if (r.found_exe) {
     S.settings.sai2_exe = r.found_exe;
@@ -617,8 +682,14 @@ async function afterSai2Start(r) {
     if (!err) S.settings.watch_dir = r.canvas_dir;
   }
   if (r.found_exe || r.canvas_dir) save(true);
-  if (r.created && r.file) msgs.push(`今日のキャンバスを作りました：${r.file.split(/[\\/]/).pop()}`);
+  const fname = r.file ? r.file.split(/[\\/]/).pop() : '';
+  const kind = Study.kindFromName(fname);
+  const what = kind ? `「${PART_LABEL[kind]}」のキャンバス` : '今日のキャンバス';
+  if (r.opened) msgs.push(`${lead}${what}を開きました（${fname}）`);
+  else if (r.already_open) msgs.push(`${what}は SAI2 でもう開いています。SAI2 のタブで「${fname}」に切り替えてください`);
+  else if (r.created && r.file) msgs.push(`${what}を作りました：${fname}`);
   if (r.notes && r.notes.length) msgs.push(...r.notes);
+  else if (r.opened || r.already_open) { /* 開いたことは上で知らせた */ }
   else if (r.running && !r.focused) msgs.push('SAI2 はもう起動しています');
   else if (r.running) msgs.push('SAI2 はもう起動しているので、前に出しました（新しいキャンバスは開いていません）');
   if (msgs.length) toast(msgs.join(' '));
@@ -1221,7 +1292,8 @@ async function loadGallery(rearm = false) {
   renderGallery();
 }
 
-const kindOf = (item) => (S.artworks[item.rel] && S.artworks[item.rel].kind) || '';
+/** 作品の種類：自分で付けたもの。無ければ、項目ごとのキャンバスの名前から */
+const kindOf = (item) => (S.artworks[item.rel] && S.artworks[item.rel].kind) || Study.kindFromName(item.rel);
 const kindLabel = (k) => (ART_KINDS.find((x) => x.id === k) || ART_KINDS[0]).label;
 
 function renderGallery() {
@@ -1302,7 +1374,7 @@ function openArt(rel) {
   const meta = S.artworks[rel] || { kind: '', note: '' };
   $('#modal-img').src = artSrc(item);
   $('#modal-info').innerHTML = `${esc(jpDate(item.date))}${item.date_from_name ? '' : '（更新日時より）'}<br>${esc(item.rel)}`;
-  $('#modal-kind').value = meta.kind || '';
+  $('#modal-kind').value = meta.kind || kindOf(item);
   $('#modal-note').value = meta.note || '';
   $('#modal-fixed').innerHTML = FixedView.modalOptions(meta.fixed || '');
   $('#modal-fixed').value = meta.fixed || '';
@@ -1336,15 +1408,93 @@ async function pickDir() {
 }
 
 // ---------- 記録 ----------
+/** 記録の画面の「今週」（weekOff … 何週前を見ているか） */
+let weekOff = 0;
+let histGalleryLoading = false;
+
+function renderWeek() {
+  const monday = Habit.addDaysKey(Habit.weekStart(todayKey), -7 * weekOff);
+  // 作品の数を数えるため、まだなら作品の一覧を読む
+  if (Backend.isTauri && S.settings.watch_dir && !G.items.length && !histGalleryLoading) {
+    histGalleryLoading = true;
+    loadGallery().catch(() => {}).finally(() => {
+      histGalleryLoading = false;
+      if (G.items.length && $('#page-history').classList.contains('active')) renderWeek();
+    });
+  }
+  const s = Habit.weekSummary(S.days, monday, { items: G.items, kindOf, mistakes: S.mistakes, inkChecks: S.ink_checks });
+  const wk = Habit.week(S.days, monday, goal());
+  const md = (k) => { const d = parseKey(k); return `${d.getMonth() + 1}/${d.getDate()}`; };
+  $('#week-title').textContent = weekOff === 0 ? '今週' : weekOff === 1 ? '先週' : `${md(s.keys[0])}〜${md(s.keys[6])}の週`;
+  $('[data-action="week-next"]').disabled = weekOff === 0;
+  $('[data-action="week-prev"]').disabled = Habit.firstDay(S.days) ? monday <= Habit.weekStart(Habit.firstDay(S.days)) : true;
+
+  const diff = s.minutes - s.prevMinutes;
+  const diffText = !s.prevMinutes && !s.minutes ? '' : diff === 0 ? '前の週と同じ' : `前の週より${diff > 0 ? '+' : '−'}${Math.abs(diff)}分`;
+  const tiles = [
+    ['描いた日', `${s.practicedDays}<small>/${wk.target}日</small>`, wk.achieved ? '目標を達成' : ''],
+    ['タイマーで描いた時間', `${s.minutes}<small>分</small>`, diffText],
+    ['保存した絵', `${s.artTotal}<small>枚</small>`, ''],
+  ].map(([k, v, sub]) => `<div class="stat"><div class="stat-v">${v}</div><div class="stat-k">${k}${sub ? `<br><span class="wk-sub">${esc(sub)}</span>` : ''}</div></div>`).join('');
+
+  // 日ごとのタイマーの分（棒）。休み券の日・タイマーなしで描いた日は印だけ
+  const W = 560, H = 150, L = 34, R = 8, TOP = 16, B = 24;
+  const max = Math.max(30, ...s.perDay.map((p) => p.min));
+  const nice = max <= 30 ? 30 : max <= 60 ? 60 : Math.ceil(max / 30) * 30;
+  const band = (W - L - R) / 7;
+  const bw = Math.min(28, band * 0.5);
+  const y = (m) => TOP + (H - TOP - B) * (1 - m / nice);
+  const DOW = ['月', '火', '水', '木', '金', '土', '日'];
+  let g = '';
+  for (const v of [0, nice / 2, nice]) {
+    g += `<line class="wk-grid" x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/>`;
+    g += `<text class="mc-axis" x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${v}</text>`;
+  }
+  s.perDay.forEach((p, i) => {
+    const cx = L + band * i + band / 2;
+    const future = p.key > todayKey;
+    const tip = `${md(p.key)}（${DOW[i]}）　${future ? 'これから' : [`タイマー${p.min}分`, p.checks ? `チェック${p.checks}個` : '', p.rest ? '休み券' : ''].filter(Boolean).join('　')}`;
+    let mark = '';
+    if (p.min > 0) {
+      const top = y(p.min), base = y(0), r = Math.min(4, (base - top) / 2);
+      mark = `<path class="wk-bar" d="M${cx - bw / 2},${base} V${top + r} Q${cx - bw / 2},${top} ${cx - bw / 2 + r},${top} H${cx + bw / 2 - r} Q${cx + bw / 2},${top} ${cx + bw / 2},${top + r} V${base} Z"/>`;
+      mark += `<text class="wk-val" x="${cx}" y="${top - 4}" text-anchor="middle">${p.min}</text>`;
+    } else if (p.rest) {
+      mark = `<text class="wk-val muted" x="${cx}" y="${y(0) - 5}" text-anchor="middle">休</text>`;
+    } else if (p.practiced) {
+      mark = `<circle class="wk-dot" cx="${cx}" cy="${y(0) - 6}" r="4"/>`;
+    }
+    g += `<g class="wk-day"><title>${esc(tip)}</title>
+      <rect class="mc-hit" x="${cx - band / 2}" y="${TOP - 10}" width="${band}" height="${H - TOP - B + 10}"/>${mark}
+      <text class="mc-axis ${p.key === todayKey ? 'wk-today' : ''}" x="${cx}" y="${H - 7}" text-anchor="middle">${DOW[i]} ${md(p.key)}</text></g>`;
+  });
+  const chart = `<svg class="wk-chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="日ごとのタイマーの分">${g}</svg>`;
+
+  const KIND_NAMES = { drill: '課題', free: '自由描き', warmup: 'ウォームアップ', copy: '模写', other: 'そのほか' };
+  const did = [
+    ...Object.entries(s.art).filter(([, n]) => n).map(([k, n]) => [`${KIND_NAMES[k]}の絵`, `${n}枚`]),
+    ['模写（ずれを記録）', s.copies ? `${s.copies}回` : ''],
+    ['記憶で描く', s.memories ? `${s.memories}回` : ''],
+    ['線・楕円のチェック', s.inkChecks ? `${s.inkChecks}枚` : ''],
+    ['ジェスチャー', s.gestures ? `${s.gestures}枚` : ''],
+    ['頭の角度ドリル', s.heads ? `${s.heads}こ` : ''],
+    ['メニューを最後まで', s.sessions ? `${s.sessions}回` : ''],
+  ].filter(([, v]) => v);
+  $('#week-summary').innerHTML = `
+    <div class="stats">${tiles}</div>
+    ${chart}
+    <p class="wk-legend muted">棒：タイマーで描いた分（数字は分）。● タイマーなしで描いた日（ジェスチャーなど）。休：休み券。</p>
+    <div class="wk-did"><span class="muted">${weekOff === 0 ? '今週' : 'この週'}やったこと：</span>${did.length ? did.map(([k, v]) => `<span class="pill">${esc(k)} ${esc(v)}</span>`).join('') : '<span class="muted">まだありません</span>'}</div>`;
+}
+
 function renderHistory() {
+  renderWeek();
   const activeDays = Object.keys(S.days).filter(activeDay);
   const sessions = Object.values(S.days).reduce((a, d) => a + (d.sessions || 0), 0);
   const gestures = Object.values(S.days).reduce((a, d) => a + (d.gestures || 0), 0);
-  const w = thisWeek();
   const sec = Habit.drawSeconds(S.days);
   const drawn = sec >= 3600 ? `${Math.floor(sec / 3600)}時間${Math.floor((sec % 3600) / 60)}分` : `${Math.floor(sec / 60)}分`;
   $('#stats').innerHTML = [
-    ['今週', `${Math.min(w.done + w.rest, 7)}/${w.target}日`],
     ['週の目標の連続', `${Habit.weekStreak(S.days, todayKey, goal())}週`],
     ['最長', `${Habit.longestWeekStreak(S.days, todayKey, goal())}週`],
     ['練習した日', `${activeDays.length}日`],
@@ -1539,6 +1689,7 @@ function renderPaths() {
   $('#set-canvas-auto').checked = S.settings.canvas_auto;
   $('#set-canvas-size').value = S.settings.canvas_size || 'a4l';
   $('#set-auto-save').checked = S.settings.auto_save;
+  $('#set-canvas-per-item').checked = S.settings.canvas_per_item;
 }
 
 function onSettingsChange() {
@@ -1551,6 +1702,7 @@ function onSettingsChange() {
   s.canvas_auto = $('#set-canvas-auto').checked;
   s.canvas_size = $('#set-canvas-size').value;
   s.auto_save = $('#set-auto-save').checked;
+  s.canvas_per_item = $('#set-canvas-per-item').checked;
   s.sound = $('#set-sound').checked;
   s.weekly_target = Habit.clampGoal($('#set-goal').value);
   const mm = parseInt($('#set-minmin').value, 10);
@@ -1796,6 +1948,18 @@ document.addEventListener('click', (ev) => {
     case 'compare-month': compareMonth(); break;
     case 'compare-first': compareFirst(); break;
     case 'clear-compare': G.compare = [null, null]; renderCompare(); break;
+    case 'week-prev': weekOff++; renderWeek(); break;
+    case 'week-next': weekOff = Math.max(0, weekOff - 1); renderWeek(); break;
+    case 'pc-compare': {
+      const a = G.items.find((i) => i.rel === btn.dataset.a);
+      const b = G.items.find((i) => i.rel === btn.dataset.b);
+      if (!a || !b) break;
+      G.compare = [a, b];
+      showTab('gallery');
+      renderCompare();
+      $('#compare').scrollIntoView({ behavior: 'smooth' });
+      break;
+    }
     case 'open-art': openArt(btn.dataset.rel); break;
     case 'set-compare':
       G.compare[Number(btn.dataset.slot)] = G.modalItem;
@@ -1941,7 +2105,7 @@ document.addEventListener('click', (ev) => {
       renderPaths();
       break;
     case 'try-sai2':
-      writeNow().then(() => Backend.startDrawing()).then(afterSai2Start).catch((e) => toast('SAI2 を開けませんでした：' + e));
+      writeNow().then(() => Backend.startDrawing(currentPart() || 'warmup')).then((r) => afterSai2Start(r)).catch((e) => toast('SAI2 を開けませんでした：' + e));
       break;
     case 'clear-canvas':
       S.settings.canvas_template = null;
@@ -2051,6 +2215,8 @@ async function init() {
   if (S.settings.watch_dir) armWatch(S.settings.watch_dir);
   Backend.onArtworksChanged(() => {
     if ($('#page-gallery').classList.contains('active')) loadGallery();
+    // 描き終えたあとのカードは、保存した絵が出たら並べ直す
+    else if (doneDay && timerIdle()) loadGallery().then(() => renderStart(), () => {});
   }).catch(() => {});
   // お手本窓
   Backend.onRefThrough(applyRefThrough).catch(() => {});

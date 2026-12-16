@@ -143,7 +143,7 @@ async fn scan_folder(app: AppHandle, dir: String) -> Result<Vec<Artwork>, String
 
 /// 「始める」で SAI2 を開く（もう起動していれば前に出す）。設定は最後に保存された記録から読む
 #[tauri::command]
-async fn start_drawing(app: AppHandle) -> Result<sai2::StartResult, String> {
+async fn start_drawing(app: AppHandle, part: Option<String>) -> Result<sai2::StartResult, String> {
     let hs = app.state::<HabitState>();
     let mut settings = hs.state.lock().unwrap().as_ref().map(|s| s.settings.clone()).unwrap_or_default();
     let date = habit::today_key(&chrono::Local::now());
@@ -154,7 +154,7 @@ async fn start_drawing(app: AppHandle) -> Result<sai2::StartResult, String> {
             found = sai2::detect();
             settings.sai2_exe = found.clone();
         }
-        let mut r = sai2::start(&settings, &date);
+        let mut r = sai2::start(&settings, &date, part.as_deref());
         r.found_exe = found;
         r
     })

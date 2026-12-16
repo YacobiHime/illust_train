@@ -101,7 +101,7 @@ const Backend = (() => {
 
       // ---- 続けるための仕組み ----
       /** SAI2 を開く（もう起動していれば前に出す）→ { launched, running, focused, file, notes } */
-      startDrawing: () => T.core.invoke('start_drawing'),
+      startDrawing: (part) => T.core.invoke('start_drawing', { part: part || null }),
       saveSai2: () => T.core.invoke('save_sai2'),
       detectSai2: () => T.core.invoke('detect_sai2'),
       pickFile: async (title, name, extensions) => {

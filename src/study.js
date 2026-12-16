@@ -358,7 +358,44 @@ const Study = (() => {
     return out;
   }
 
+  /** 項目ごとのキャンバス（oekaki_日付_課題.psd など）の名前から、作品の種類。分からなければ '' */
+  function kindFromName(name) {
+    const m = /oekaki_\d{4}-\d{2}-\d{2}_(ウォームアップ|課題|自由描き)(?:\.[^./\\]+)?$/.exec(String(name || ''));
+    return m ? { ウォームアップ: 'warmup', 課題: 'drill', 自由描き: 'free' }[m[1]] : '';
+  }
+
+  /** 今日の絵と比べる種類の順（課題・自由描き・模写・ウォームアップ） */
+  const COMPARE_KINDS = ['drill', 'free', 'copy', 'warmup'];
+
+  /**
+   * 今日描いた絵と、同じ種類の1週間前・1か月前の絵（「今日はここまで」のあとに並べる）。
+   * items … 作品の一覧（新しい順）、kindOf … 作品の種類。
+   * 1週間前は4〜13日前、1か月前は20〜45日前から、いちばん近い日の絵。無ければ null
+   */
+  function comparePicks(items, today, kindOf) {
+    const t = Date.parse(today);
+    const ago = (k) => Math.round((t - Date.parse(k)) / 86400000);
+    const out = [];
+    for (const kind of COMPARE_KINDS) {
+      const same = (items || []).filter((i) => i && typeof i.date === 'string' && kindOf(i) === kind);
+      const now = same.find((i) => i.date === today);
+      if (!now) continue;
+      const near = (target, lo, hi) => {
+        let best = null;
+        for (const i of same) {
+          const d = ago(i.date);
+          if (d < lo || d > hi) continue;
+          if (!best || Math.abs(d - target) < Math.abs(ago(best.date) - target)) best = i;
+        }
+        return best;
+      };
+      out.push({ kind, today: now, week: near(7, 4, 13), month: near(30, 20, 45) });
+    }
+    return out;
+  }
+
   return {
+    kindFromName, comparePicks, COMPARE_KINDS,
     MISTAKE_TAGS, TAG, RECALL, INTERVALS,
     cleanTags, fileName, newStudy, applyCopy, applyMemory, record,
     due, scheduled, tendencies, focus, whenLabel, addDaysKey,

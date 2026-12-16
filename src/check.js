@@ -126,7 +126,7 @@ const Check = (() => {
     setInfo('読み込んでいます…');
     let bmp;
     try {
-      const blob = src.file || new Blob([await Backend.readImage(src.path)]);
+      const blob = src.file || new Blob([await Backend.readImage(src.img || src.path)]);
       bmp = await createImageBitmap(blob);
     } catch (e) {
       if (seq === C.loadSeq) setInfo(`画像を開けませんでした（${e && e.message ? e.message : e}）`, true);
@@ -163,7 +163,19 @@ const Check = (() => {
     return G.items;
   }
 
-  const artSource = (item) => ({ path: item.path, name: Study.fileName(item.path), date: item.date });
+  // PSD の作品は、見本の画像（item.path）を読んで、記録はもとの PSD（item.source）に付ける
+  const artSource = (item) => ({ path: item.source || item.path, img: item.path, name: Study.fileName(item.source || item.path), date: item.date });
+  const artKey = (item) => item.source || item.path;
+
+  /** 今日の課題の絵（項目ごとのキャンバスの「課題」）。無ければ、いちばん新しい作品 */
+  async function openTodayDrill() {
+    const seq = ++C.loadSeq;
+    const items = await galleryItems();
+    if (seq !== C.loadSeq) return;
+    const drill = items.find((i) => i.date === todayKey && Study.kindFromName(i.rel) === 'drill');
+    if (drill) { await open(artSource(drill)); return; }
+    await openLatest();
+  }
 
   async function openLatest() {
     // 作品の一覧を読んでいる間に別の画像を開いたら、そちらを優先する
@@ -383,7 +395,7 @@ const Check = (() => {
     const el = $('#ck-recent');
     if (!Backend.isTauri || !G.items.length) { el.innerHTML = ''; return; }
     el.innerHTML = `<span class="muted">最近の作品：</span>${G.items.slice(0, 10).map((it) => `
-      <button class="ck-thumb${it.path === C.path ? ' on' : ''}" data-action="ck-recent" data-rel="${esc(it.rel)}" title="${esc(`${it.rel}（${jpDate(it.date)}）`)}">
+      <button class="ck-thumb${artKey(it) === C.path ? ' on' : ''}" data-action="ck-recent" data-rel="${esc(it.rel)}" title="${esc(`${it.rel}（${jpDate(it.date)}）`)}">
         <img src="${esc(artSrc(it))}" alt="" loading="lazy">
       </button>`).join('')}`;
   }
@@ -554,7 +566,7 @@ const Check = (() => {
         case 'ck-open-latest': openLatest().catch((e) => toast(String(e))); break;
         case 'ck-open-today':
           showTab('check');
-          openLatest().catch((e) => toast(String(e)));
+          openTodayDrill().catch((e) => toast(String(e)));
           break;
         case 'ck-open-art': {
           const item = G.modalItem;
@@ -574,7 +586,7 @@ const Check = (() => {
           const c = S.ink_checks[path];
           if (!c) break;
           if (path.startsWith('file:')) { toast('ブラウザで開いた画像は、もう一度「画像を開く」で選んでください'); break; }
-          const art = G.items.find((x) => x.path === path);
+          const art = G.items.find((x) => artKey(x) === path);
           open(art ? artSource(art) : { path, name: c.name, date: c.date });
           break;
         }

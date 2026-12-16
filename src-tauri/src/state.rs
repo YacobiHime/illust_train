@@ -102,6 +102,8 @@ pub struct Settings {
     pub canvas_dir: Option<String>,
     /// メニューの区切りと「今日はここまで」で、SAI2 に保存させる（Ctrl+S）
     pub auto_save: bool,
+    /// メニューの項目（ウォームアップ・課題・自由描き）ごとに別のキャンバスにする
+    pub canvas_per_item: bool,
 }
 
 impl Default for Settings {
@@ -133,6 +135,7 @@ impl Default for Settings {
             canvas_size: "a4l".into(),
             canvas_dir: None,
             auto_save: true,
+            canvas_per_item: true,
         }
     }
 }

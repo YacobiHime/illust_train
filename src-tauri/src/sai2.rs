@@ -17,6 +17,28 @@ use std::sync::Mutex;
 /// 「始める」が続けて押されても、SAI2 を二重に起動しないよう1つずつ処理する
 static START_LOCK: Mutex<()> = Mutex::new(());
 
+/// このアプリが SAI2 で開いたキャンバス（SAI2 のプロセス番号, ファイル）。
+/// 同じ SAI2 で同じキャンバスを二重に開かないために覚えておく
+static OPENED: Mutex<Vec<(u32, PathBuf)>> = Mutex::new(Vec::new());
+
+/// メニューの項目（チェックリストの key）ごとのキャンバスの名前
+pub fn part_label(part: &str) -> Option<&'static str> {
+    match part {
+        "warmup" => Some("ウォームアップ"),
+        "drill" => Some("課題"),
+        "free" => Some("自由描き"),
+        _ => None,
+    }
+}
+
+/// キャンバスのファイル名（拡張子なし）：oekaki_日付 か oekaki_日付_項目
+fn canvas_stem(date: &str, part: Option<&str>) -> String {
+    match part.and_then(part_label) {
+        Some(l) => format!("oekaki_{date}_{l}"),
+        None => format!("oekaki_{date}"),
+    }
+}
+
 #[derive(Serialize, Debug, Default)]
 pub struct StartResult {
     /// 新しく起動した
@@ -35,6 +57,10 @@ pub struct StartResult {
     pub canvas_dir: Option<String>,
     /// SAI2 の場所を自動で見つけた（設定に覚える）
     pub found_exe: Option<String>,
+    /// もう起動していた SAI2 で、このキャンバスを開いた
+    pub opened: bool,
+    /// このキャンバスは、もうこの SAI2 で開いてある（前に出しただけ）
+    pub already_open: bool,
 }
 
 /// 白紙のキャンバスを置く既定のフォルダ（ピクチャ\お絵描き練習）
@@ -46,13 +72,14 @@ pub fn default_canvas_dir() -> Option<PathBuf> {
 /// その日の白紙のキャンバスを用意する。
 /// 同じ日の .sai2（SAI2 で名前を付けて保存した分）があればそれを、.psd があればそれを開く。
 /// 無ければ白紙の PSD を作る。戻り値は (開くファイル, 新しく作ったか)
-pub fn prepare_blank(dir: &Path, size: &str, date: &str) -> Result<(PathBuf, bool), String> {
+pub fn prepare_blank(dir: &Path, size: &str, date: &str, part: Option<&str>) -> Result<(PathBuf, bool), String> {
     fs::create_dir_all(dir).map_err(|e| format!("キャンバスのフォルダを作れませんでした（{e}）"))?;
-    let sai2 = dir.join(format!("oekaki_{date}.sai2"));
+    let stem = canvas_stem(date, part);
+    let sai2 = dir.join(format!("{stem}.sai2"));
     if sai2.is_file() {
         return Ok((sai2, false));
     }
-    let psd = dir.join(format!("oekaki_{date}.psd"));
+    let psd = dir.join(format!("{stem}.psd"));
     let (w, h, dpi) = crate::psd::size_of(size);
     match fs::OpenOptions::new().write(true).create_new(true).open(&psd) {
         Ok(mut out) => {
@@ -69,20 +96,20 @@ pub fn prepare_blank(dir: &Path, size: &str, date: &str) -> Result<(PathBuf, boo
     }
 }
 
-/// ひな形から、その日のキャンバスのパス（同じフォルダの oekaki_YYYY-MM-DD.拡張子）
-pub fn dated_canvas(template: &Path, date: &str) -> Option<PathBuf> {
+/// ひな形から、その日のキャンバスのパス（同じフォルダの oekaki_YYYY-MM-DD[_項目].拡張子）
+pub fn dated_canvas(template: &Path, date: &str, part: Option<&str>) -> Option<PathBuf> {
     let dir = template.parent()?;
     let ext = template.extension().and_then(|e| e.to_str()).unwrap_or("sai2");
-    Some(dir.join(format!("oekaki_{date}.{ext}")))
+    Some(dir.join(format!("{}.{ext}", canvas_stem(date, part))))
 }
 
 /// その日のキャンバスを用意する（無ければひな形をコピー、あればそのまま使う）
-fn prepare_canvas(template: &str, date: &str) -> Result<PathBuf, String> {
+fn prepare_canvas(template: &str, date: &str, part: Option<&str>) -> Result<PathBuf, String> {
     let t = Path::new(template);
     if !t.is_file() {
         return Err(format!("練習用キャンバスのひな形が見つかりません：{template}"));
     }
-    let dest = dated_canvas(t, date).ok_or("ひな形のフォルダが分かりません")?;
+    let dest = dated_canvas(t, date, part).ok_or("ひな形のフォルダが分かりません")?;
     if dest == t {
         return Ok(dest);
     }
@@ -107,7 +134,11 @@ fn non_empty(s: &Option<String>) -> Option<&str> {
     s.as_deref().map(str::trim).filter(|p| !p.is_empty())
 }
 
-pub fn start(settings: &Settings, date: &str) -> StartResult {
+/// SAI2 を開いて、その日のキャンバスを開く。
+/// part … メニューの項目（warmup / drill / free）。項目ごとのキャンバスにする設定なら、項目ごとに別のファイル。
+/// SAI2 がもう起動しているとき：項目のキャンバスなら、まだこの SAI2 で開いていなければ開く（開いてあれば前に出すだけ）。
+/// 項目が無ければ、前に出すだけ（作業中の絵を邪魔しないため）
+pub fn start(settings: &Settings, date: &str, part: Option<&str>) -> StartResult {
     let _one_at_a_time = START_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut r = StartResult::default();
     let exe = non_empty(&settings.sai2_exe);
@@ -117,19 +148,21 @@ pub fn start(settings: &Settings, date: &str) -> StartResult {
     };
     let exe_path = Path::new(exe);
     let exe_name = exe_path.file_name().and_then(|n| n.to_str()).unwrap_or("sai2.exe");
+    let part = if settings.canvas_per_item { part.filter(|p| part_label(p).is_some()) } else { None };
 
-    // もう起動していれば、新しく開かずに前に出す（作業中の絵や同じキャンバスを二重に開かないため）
-    if let Some(pid) = win::find_process(exe_name) {
+    let running = win::find_process(exe_name);
+    if let Some(pid) = running {
         r.running = true;
-        r.focused = win::focus_process(pid);
-        return r;
-    }
-    if !exe_path.is_file() {
+        if part.is_none() {
+            r.focused = win::focus_process(pid);
+            return r;
+        }
+    } else if !exe_path.is_file() {
         r.notes.push(format!("SAI2 が見つかりません：{exe}　設定で場所を選び直してください。"));
         return r;
     }
     let file = match non_empty(&settings.canvas_template) {
-        Some(t) => match prepare_canvas(t, date) {
+        Some(t) => match prepare_canvas(t, date, part) {
             Ok(p) => Some(p),
             Err(e) => {
                 r.notes.push(e);
@@ -138,7 +171,7 @@ pub fn start(settings: &Settings, date: &str) -> StartResult {
         },
         None if settings.canvas_auto => {
             let dir = non_empty(&settings.canvas_dir).map(PathBuf::from).or_else(default_canvas_dir);
-            match dir.map(|d| prepare_blank(&d, &settings.canvas_size, date).map(|x| (x, d))) {
+            match dir.map(|d| prepare_blank(&d, &settings.canvas_size, date, part).map(|x| (x, d))) {
                 Some(Ok(((p, created), d))) => {
                     r.created = created;
                     r.canvas_dir = Some(d.to_string_lossy().into_owned());
@@ -153,21 +186,58 @@ pub fn start(settings: &Settings, date: &str) -> StartResult {
         }
         None => None,
     };
-    let mut cmd = std::process::Command::new(exe_path);
-    if let Some(f) = &file {
-        cmd.arg(f);
+    let mut opened = OPENED.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(pid) = running {
+        // 起動中の SAI2 には、まだ開いていない項目のキャンバスだけ開かせる
+        opened.retain(|(p, _)| *p == pid);
+        let Some(f) = file else {
+            r.focused = win::focus_process(pid);
+            return r;
+        };
+        if opened.iter().any(|(_, o)| same_file(o, &f)) {
+            r.already_open = true;
+            r.focused = win::focus_process(pid);
+            r.file = Some(f.to_string_lossy().into_owned());
+            return r;
+        }
+        match launch(exe_path, Some(&f)) {
+            Ok(_) => {
+                r.opened = true;
+                opened.push((pid, f.clone()));
+                r.file = Some(f.to_string_lossy().into_owned());
+            }
+            Err(e) => r.notes.push(format!("SAI2 でキャンバスを開けませんでした（{e}）")),
+        }
+        return r;
     }
-    if let Some(dir) = exe_path.parent() {
-        cmd.current_dir(dir);
-    }
-    match cmd.spawn() {
-        Ok(_) => {
+    match launch(exe_path, file.as_deref()) {
+        Ok(pid) => {
             r.launched = true;
+            opened.clear();
+            if let Some(f) = &file {
+                opened.push((pid, f.clone()));
+            }
             r.file = file.map(|p| p.to_string_lossy().into_owned());
         }
         Err(e) => r.notes.push(format!("SAI2 を起動できませんでした（{e}）")),
     }
     r
+}
+
+/// sai2.exe を起動する（ファイルを渡すと開く。起動中なら、その SAI2 で開く）。戻り値はプロセス番号
+fn launch(exe: &Path, file: Option<&Path>) -> io::Result<u32> {
+    let mut cmd = std::process::Command::new(exe);
+    if let Some(f) = file {
+        cmd.arg(f);
+    }
+    if let Some(dir) = exe.parent() {
+        cmd.current_dir(dir);
+    }
+    cmd.spawn().map(|c| c.id())
+}
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
 }
 
 #[derive(Serialize, Debug, Default, PartialEq)]
@@ -438,9 +508,9 @@ mod tests {
 
     #[test]
     fn dated_canvas_keeps_folder_and_extension() {
-        let p = dated_canvas(Path::new(r"C:\絵\ひな形.sai2"), "2026-12-12").unwrap();
+        let p = dated_canvas(Path::new(r"C:\絵\ひな形.sai2"), "2026-12-12", None).unwrap();
         assert_eq!(p, PathBuf::from(r"C:\絵\oekaki_2026-12-12.sai2"));
-        let p = dated_canvas(Path::new(r"C:\絵\template.psd"), "2026-01-05").unwrap();
+        let p = dated_canvas(Path::new(r"C:\絵\template.psd"), "2026-01-05", None).unwrap();
         assert_eq!(p, PathBuf::from(r"C:\絵\oekaki_2026-01-05.psd"));
     }
 
@@ -451,14 +521,18 @@ mod tests {
         fs::create_dir_all(&d).unwrap();
         let t = d.join("template.sai2");
         fs::write(&t, b"blank").unwrap();
-        let a = prepare_canvas(t.to_str().unwrap(), "2026-12-12").unwrap();
+        let a = prepare_canvas(t.to_str().unwrap(), "2026-12-12", None).unwrap();
         assert_eq!(fs::read(&a).unwrap(), b"blank");
         // その日に描いた分は、もう一度「始める」を押しても上書きしない
         fs::write(&a, b"drawn").unwrap();
-        let b = prepare_canvas(t.to_str().unwrap(), "2026-12-12").unwrap();
+        let b = prepare_canvas(t.to_str().unwrap(), "2026-12-12", None).unwrap();
         assert_eq!(a, b);
         assert_eq!(fs::read(&b).unwrap(), b"drawn");
-        assert!(prepare_canvas(d.join("none.sai2").to_str().unwrap(), "2026-12-12").is_err());
+        // 項目ごとのキャンバスは、項目ごとに別のファイル（ひな形と同じ拡張子）
+        let c = prepare_canvas(t.to_str().unwrap(), "2026-12-12", Some("drill")).unwrap();
+        assert_eq!(c, d.join("oekaki_2026-12-12_課題.sai2"));
+        assert_eq!(fs::read(&c).unwrap(), b"blank");
+        assert!(prepare_canvas(d.join("none.sai2").to_str().unwrap(), "2026-12-12", None).is_err());
         let _ = fs::remove_dir_all(&d);
     }
 
@@ -466,18 +540,27 @@ mod tests {
     fn blank_canvas_is_made_once_per_day() {
         let d = std::env::temp_dir().join(format!("oekaki-renshu-test-blank-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
-        let (a, created) = prepare_blank(&d, "fhd", "2026-12-15").unwrap();
+        let (a, created) = prepare_blank(&d, "fhd", "2026-12-15", None).unwrap();
         assert!(created);
         assert_eq!(a, d.join("oekaki_2026-12-15.psd"));
         assert_eq!(&fs::read(&a).unwrap()[0..4], b"8BPS");
         // 描いたあと、もう一度「始める」を押しても作り直さない
         fs::write(&a, b"drawn").unwrap();
-        let (b, created) = prepare_blank(&d, "fhd", "2026-12-15").unwrap();
+        let (b, created) = prepare_blank(&d, "fhd", "2026-12-15", None).unwrap();
         assert!(!created);
         assert_eq!(fs::read(&b).unwrap(), b"drawn");
         // SAI2 形式で保存し直していれば、そちらを開く
         fs::write(d.join("oekaki_2026-12-15.sai2"), b"sai2").unwrap();
-        assert_eq!(prepare_blank(&d, "fhd", "2026-12-15").unwrap(), (d.join("oekaki_2026-12-15.sai2"), false));
+        assert_eq!(prepare_blank(&d, "fhd", "2026-12-15", None).unwrap(), (d.join("oekaki_2026-12-15.sai2"), false));
+        // 項目ごと：ウォームアップ・課題・自由描きは別のファイル。知らない項目は1日1枚の名前
+        for (part, name) in [("warmup", "ウォームアップ"), ("drill", "課題"), ("free", "自由描き")] {
+            let (p, created) = prepare_blank(&d, "fhd", "2026-12-15", Some(part)).unwrap();
+            assert_eq!(p, d.join(format!("oekaki_2026-12-15_{name}.psd")));
+            assert!(created);
+            assert!(crate::psd::decode(&fs::read(&p).unwrap()).unwrap().is_blank());
+            assert_eq!(prepare_blank(&d, "fhd", "2026-12-15", Some(part)).unwrap(), (p, false));
+        }
+        assert_eq!(prepare_blank(&d, "fhd", "2026-12-15", Some("other")).unwrap().0, d.join("oekaki_2026-12-15.sai2"));
         let _ = fs::remove_dir_all(&d);
     }
 
@@ -493,7 +576,7 @@ mod tests {
 
     #[test]
     fn no_exe_means_no_launch() {
-        let r = start(&Settings::default(), "2026-12-12");
+        let r = start(&Settings::default(), "2026-12-12", Some("drill"));
         assert!(!r.launched && !r.running);
         assert_eq!(r.notes.len(), 1);
     }

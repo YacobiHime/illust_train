@@ -124,3 +124,30 @@ test('次に描く1枚：今日より前でいちばん新しいもの', () => {
   assert.strictEqual(H.latestNext(days, '2026-12-01'), null);
   assert.strictEqual(H.drawSeconds({ a: { draw_sec: 90 }, b: { draw_sec: 30 }, c: {} }), 120);
 });
+
+test('1週間のまとめ', () => {
+  const days = {
+    '2026-12-14': { draw_sec: 1800, checks: { warmup: true, drill: true }, sessions: 1, gestures: 5 },
+    '2026-12-16': { draw_sec: 610, checks: { free: true }, heads: 3 },
+    '2026-12-09': { draw_sec: 1200, checks: { warmup: true } }, // 先週
+    '2026-12-21': { draw_sec: 999 }, // 次の週
+  };
+  const items = [
+    { date: '2026-12-16', rel: 'a', k: 'drill' }, { date: '2026-12-16', rel: 'b', k: 'free' },
+    { date: '2026-12-15', rel: 'c', k: '' }, { date: '2026-12-08', rel: 'd', k: 'drill' },
+  ];
+  const s = H.weekSummary(days, '2026-12-14', {
+    items, kindOf: (i) => i.k,
+    mistakes: [{ date: '2026-12-15', kind: 'copy' }, { date: '2026-12-16', kind: 'memory' }, { date: '2026-12-01', kind: 'copy' }],
+    inkChecks: { x: { date: '2026-12-16' }, y: { date: '2026-11-01' } },
+  });
+  assert.deepStrictEqual(s.keys, ['2026-12-14', '2026-12-15', '2026-12-16', '2026-12-17', '2026-12-18', '2026-12-19', '2026-12-20']);
+  assert.deepStrictEqual(s.perDay.map((p) => p.min), [30, 0, 10, 0, 0, 0, 0]);
+  assert.deepStrictEqual(s.perDay.map((p) => p.checks), [2, 0, 1, 0, 0, 0, 0]);
+  assert.strictEqual(s.minutes, 40);
+  assert.strictEqual(s.prevMinutes, 20);
+  assert.strictEqual(s.practicedDays, 2);
+  assert.strictEqual(s.artTotal, 3);
+  assert.deepStrictEqual(s.art, { warmup: 0, drill: 1, free: 1, copy: 0, other: 1 });
+  assert.deepStrictEqual([s.copies, s.memories, s.inkChecks, s.gestures, s.heads, s.sessions], [1, 1, 1, 5, 3, 1]);
+});
