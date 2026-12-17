@@ -1917,6 +1917,7 @@ function showTab(name) {
   if (name === 'check') Check.onShow();
   if (name === 'history') renderHistory();
   if (name === 'settings') renderSettings();
+  if (typeof Model3DTab !== 'undefined') Model3DTab.onTab(name);
 }
 
 // ---------- 操作 ----------

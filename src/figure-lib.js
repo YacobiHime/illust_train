@@ -1,0 +1,192 @@
+'use strict';
+// 3D モデルまわりで、お手本窓（figure-ui.js）とメイン窓の「3Dモデル」タブ（model3d-tab.js）が共有するもの：
+//   ・自分で読み込んだモデル・VPD の一覧（ファイルの場所だけを覚える。ファイルは読むだけで、コピーも書き換えもしない）
+//   ・見方の設定（操作方法・画質・光の高さ・輪郭線）
+//   ・利用条件の表示
+// どちらも localStorage に置く（同じ源なので2つの窓で共有できる。片方で変えると storage イベントでもう片方に届く）。
+// figure.js（Figure）の後に読み込む。
+
+const FigureLib = (() => {
+  const LIB_KEY = 'oekaki-3d-library';
+  const SET_KEY = 'oekaki-3d-settings';
+  const OLD_KEY = 'oekaki-ref-prefs'; // 前はお手本窓の設定の中（P.figure.models / vpds）に置いていた
+  const BUNDLED = { study: '素体', uniform: '制服' };
+  const MAX_FILES = 40;
+  const KINDS = ['vrm', 'pmx', 'pmd'];
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const errText = (e) => (e && e.message ? e.message : String(e));
+  const newKey = () => Date.now().toString(36) + Math.floor(Math.random() * 1e4).toString(36);
+  const baseName = (p) => String(p).replace(/^.*[\\/]/, '').replace(/\.\w+$/, '');
+
+  function cleanModels(list) {
+    if (!Array.isArray(list)) return [];
+    return list.filter((m) => m && typeof m.key === 'string' && typeof m.path === 'string' && KINDS.includes(m.kind))
+      .map((m) => ({ key: m.key, name: String(m.name || baseName(m.path)).slice(0, 120), path: m.path, kind: m.kind }))
+      .slice(-MAX_FILES);
+  }
+  function cleanVpds(list) {
+    if (!Array.isArray(list)) return [];
+    return list.filter((v) => v && typeof v.key === 'string' && typeof v.path === 'string')
+      .map((v) => ({ key: v.key, name: String(v.name || baseName(v.path)).slice(0, 120), path: v.path }))
+      .slice(-MAX_FILES);
+  }
+
+  function read(key) {
+    try { return JSON.parse(localStorage.getItem(key) || 'null'); } catch (_) { return null; }
+  }
+  function write(key, v) {
+    try { localStorage.setItem(key, JSON.stringify(v)); } catch (_) { /* 容量不足など */ }
+  }
+
+  /** 一覧を読む（初めてなら、前の場所から移す） */
+  function lib() {
+    let l = read(LIB_KEY);
+    if (!l) {
+      const old = read(OLD_KEY);
+      const f = (old && old.figure) || {};
+      l = { models: cleanModels(f.models), vpds: cleanVpds(f.vpds) };
+      write(LIB_KEY, l);
+    }
+    return { models: cleanModels(l.models), vpds: cleanVpds(l.vpds) };
+  }
+  const saveLib = (l) => write(LIB_KEY, { models: cleanModels(l.models), vpds: cleanVpds(l.vpds) });
+
+  const models = () => lib().models;
+  const vpds = () => lib().vpds;
+  const findModel = (key) => models().find((m) => m.key === key) || null;
+  const findVpd = (val) => (String(val).startsWith('vpd:') ? vpds().find((v) => 'vpd:' + v.key === val) || null : null);
+  const isCustom = (key) => !BUNDLED[key];
+  const hasModel = (key) => !!(BUNDLED[key] || findModel(key));
+  /** 3D 側に渡す形：同梱なら名前、読み込んだものなら { key, path } */
+  const specOf = (key) => (BUNDLED[key] ? key : findModel(key) ? { key, path: findModel(key).path } : 'study');
+
+  /** 選んだファイルを一覧に入れる（もうあれば、それを返す） */
+  function addModelPath(path) {
+    const l = lib();
+    let m = l.models.find((x) => x.path === path);
+    if (!m) {
+      const kind = ((path.match(/\.(\w+)$/) || [])[1] || '').toLowerCase();
+      if (!KINDS.includes(kind)) throw new Error('VRM・PMX・PMD のファイルを選んでください');
+      m = { key: newKey(), name: baseName(path), path, kind };
+      l.models.push(m);
+      saveLib(l);
+    }
+    return m;
+  }
+  function renameModel(key, name) {
+    if (!name) return;
+    const l = lib();
+    const m = l.models.find((x) => x.key === key);
+    if (m && m.name !== name) { m.name = String(name).slice(0, 120); saveLib(l); }
+  }
+  function removeModel(key) {
+    const l = lib();
+    l.models = l.models.filter((m) => m.key !== key);
+    saveLib(l);
+  }
+  function addVpdPath(path) {
+    const l = lib();
+    let v = l.vpds.find((x) => x.path === path);
+    if (!v) {
+      v = { key: newKey(), name: baseName(path), path };
+      l.vpds.push(v);
+      saveLib(l);
+    }
+    return v;
+  }
+
+  const dialog = () => window.__TAURI__ && window.__TAURI__.dialog;
+  async function pickModelFile() {
+    if (!dialog()) return null;
+    const p = await dialog().open({ multiple: false, directory: false, title: '3Dモデルを選ぶ', filters: [{ name: '3Dモデル（VRM・PMX・PMD）', extensions: KINDS }] }).catch(() => null);
+    return p && !Array.isArray(p) ? p : null;
+  }
+  async function pickVpdFile() {
+    if (!dialog()) return null;
+    const p = await dialog().open({ multiple: false, directory: false, title: 'ポーズ（VPD）を選ぶ', filters: [{ name: 'MMD のポーズ（VPD）', extensions: ['vpd'] }] }).catch(() => null);
+    return p && !Array.isArray(p) ? p : null;
+  }
+
+  // ---------- 選ぶ欄の中身 ----------
+  function modelOptions() {
+    const ms = models();
+    return Object.entries(BUNDLED).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('')
+      + (ms.length ? `<optgroup label="読み込んだモデル">${ms.map((m) => `<option value="${esc(m.key)}">${esc(m.name)}（${esc(m.kind.toUpperCase())}）</option>`).join('')}</optgroup>` : '')
+      + '<option value="__add">＋ モデルを読み込む…</option>';
+  }
+  function poseOptions() {
+    const vs = vpds();
+    return Figure.POSES.map((p) => `<option value="${p.id}">${esc(p.label)}</option>`).join('')
+      + (vs.length ? `<optgroup label="読み込んだポーズ（VPD）">${vs.map((v) => `<option value="vpd:${esc(v.key)}">${esc(v.name)}</option>`).join('')}</optgroup>` : '')
+      + '<option value="__addvpd">＋ ポーズ（VPD）を読み込む…</option>';
+  }
+  const lensOptions = () => Figure.LENSES.map((mm) => `<option value="${mm}">${mm}mm</option>`).join('');
+  const controlsOptions = () => Object.entries(Figure.CONTROLS).map(([k, c]) => `<option value="${k}">${esc(c.label)}</option>`).join('');
+  const qualityOptions = () => Object.entries(Figure.QUALITY).map(([k, q]) => `<option value="${k}" title="${esc(q.tip)}">${esc(q.label)}</option>`).join('');
+  const poseLabel = (val, G3) => {
+    const v = G3 && G3.vpdActive && findVpd(val);
+    if (v) return `${v.name}（VPD）`;
+    const p = Figure.POSE[G3 ? G3.pose : val] || Figure.POSE.stand;
+    return p.label;
+  };
+
+  // ---------- 利用条件 ----------
+  const PERM = {
+    avatar: { everyone: 'だれでも', onlyAuthor: '作者だけ', onlySeparatelyLicensedPerson: '許可された人だけ', Everyone: 'だれでも', OnlyAuthor: '作者だけ', ExplicitlyLicensedPerson: '許可された人だけ' },
+    commercial: { personalNonProfit: '個人の非営利だけ', personalProfit: '個人の営利も可', corporation: '法人も可', Allow: '可', Disallow: '不可' },
+    modification: { prohibited: '不可', allowModification: '改変は可（改変したものの再配布は不可）', allowModificationRedistribution: '改変・再配布とも可' },
+  };
+  function termsHtml(info) {
+    const rows = [];
+    const row = (k, v) => { if (v !== undefined && v !== '' && v !== null) rows.push(`<tr><th>${esc(k)}</th><td>${esc(v)}</td></tr>`); };
+    const link = (k, url) => { if (url) rows.push(`<tr><th>${esc(k)}</th><td class="f-url">${esc(url)}</td></tr>`); };
+    if (info && info.meta) {
+      const m = info.meta;
+      row('名前', m.name);
+      row('作者', (m.authors || []).join('、'));
+      row('使える人', PERM.avatar[m.avatar] || m.avatar);
+      row('商用', PERM.commercial[m.commercial] || m.commercial);
+      if (m.redistribution !== undefined) row('再配布', m.redistribution ? '可' : '不可');
+      row('改変', PERM.modification[m.modification] || m.modification);
+      row('著作権', m.copyright);
+      link('ライセンス', m.license);
+      link('そのほかの条件', m.otherUrl);
+    } else if (info) {
+      row('名前', info.modelName || info.name);
+      if (info.comment) rows.push(`<tr><th>モデルのコメント</th><td><pre class="f-comment">${esc(info.comment.slice(0, 1500))}</pre></td></tr>`);
+      if (info.missing && info.missing.size) row('見つからないテクスチャ', [...info.missing].slice(0, 5).join('、') + (info.missing.size > 5 ? ` ほか${info.missing.size - 5}こ` : ''));
+    }
+    return rows.length ? `<table class="f-terms-table">${rows.join('')}</table>` : '<p class="muted">モデルの中に利用条件の情報はありませんでした。</p>';
+  }
+  /** 読み込めたら、名前をモデルの中の名前にそろえる */
+  function nameFromInfo(key, info) {
+    if (!info || !isCustom(key)) return;
+    renameModel(key, (info.meta && info.meta.name) || info.modelName || '');
+  }
+
+  // ---------- 見方の設定 ----------
+  const settings = () => Figure.cleanViewSettings(read(SET_KEY));
+  function saveSettings(patch) {
+    const s = { ...settings(), ...patch };
+    write(SET_KEY, Figure.cleanViewSettings(s));
+    return settings();
+  }
+
+  /** ほかの窓で一覧や設定が変わったら呼ぶ */
+  function onChange(cb) {
+    window.addEventListener('storage', (e) => {
+      if (e.key === LIB_KEY) cb('library');
+      if (e.key === SET_KEY) cb('settings');
+    });
+  }
+
+  return {
+    BUNDLED, esc, errText,
+    models, vpds, findModel, findVpd, isCustom, hasModel, specOf,
+    addModelPath, renameModel, removeModel, addVpdPath, pickModelFile, pickVpdFile, nameFromInfo,
+    modelOptions, poseOptions, lensOptions, controlsOptions, qualityOptions, poseLabel, termsHtml,
+    settings, saveSettings, onChange,
+  };
+})();
+
+if (typeof module !== 'undefined') module.exports = FigureLib;

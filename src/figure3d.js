@@ -1,86 +1,41 @@
-// お手本窓の「人体」：3D モデル（VRM）を表示して描く練習をする。
-// three.js r171 と @pixiv/three-vrm（どちらも MIT）を src/vendor/three に置いて使う。
-// ポーズ・角度の決め方・記録の形は figure.js（Figure）にある。ここは表示と操作だけ。
+// 3D モデル（VRM・PMX・PMD）を表示して、描く練習に使う。
+// お手本窓の「人体」と、メイン窓の「3Dモデル」タブの両方で使う：createFigureView() で1つの表示を作る。
+// ページに #fig-canvas があれば window.Figure3D、#m3d-canvas があれば window.Model3D を作る（下の「起動」）。
 //
-// お手本窓（reference.js、ふつうのスクリプト）とは window.Figure3D でつなぐ。
+// three.js r171・@pixiv/three-vrm・three-gpu-pathtracer・three-mesh-bvh（どれも MIT）を src/vendor/three に置いて使う。
+// ポーズ・角度の決め方・操作方法・画質の決まりは figure.js（Figure）にある。ここは表示と操作だけ。
 import * as THREE from './vendor/three/three.module.min.js';
 import { GLTFLoader } from './vendor/three/GLTFLoader.js';
 import { VRMLoaderPlugin, VRMUtils } from './vendor/three/three-vrm.module.min.js';
 import { MMDLoader } from './vendor/three/MMDLoader.js';
 import { MMDAnimationHelper } from './vendor/three/MMDAnimationHelper.js';
 import { MMDParser } from './vendor/three/mmdparser.module.js';
+import { OrbitControls } from './vendor/three/OrbitControls.js';
+import { RoomEnvironment } from './vendor/three/RoomEnvironment.js';
+import { OutlineEffect } from './vendor/three/OutlineEffect.js';
+import { EffectComposer } from './vendor/three/EffectComposer.js';
+import { Pass } from './vendor/three/Pass.js';
+import { GTAOPass } from './vendor/three/GTAOPass.js';
+import { OutputPass } from './vendor/three/OutputPass.js';
+import { WebGLPathTracer, PathTracingSceneGenerator, GradientEquirectTexture } from './vendor/three/three-gpu-pathtracer.module.js';
 
 // Figure（figure.js）はふつうのスクリプトの const なので、window ではなく名前でそのまま使う
 const MODEL_URL = { study: 'models/study.vrm', uniform: 'models/uniform.vrm' };
 const DEG = Math.PI / 180;
+const RT_MAX_SAMPLES = 400; // レイトレーシングはここまで重ねたら止める（GPU を休ませる）
 
-// ---------- 場面 ----------
-const canvas = document.getElementById('fig-canvas');
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, preserveDrawingBuffer: true });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-renderer.outputColorSpace = THREE.SRGBColorSpace;
-renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-
-const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(30, 1, 0.05, 50);
-const hemi = new THREE.HemisphereLight(0xffffff, 0x8a8a8a, 1.1);
-scene.add(hemi);
-const sun = new THREE.DirectionalLight(0xffffff, 2.2);
-sun.castShadow = true;
-sun.shadow.mapSize.set(2048, 2048);
-sun.shadow.camera.left = -1.5; sun.shadow.camera.right = 1.5;
-sun.shadow.camera.top = 2.2; sun.shadow.camera.bottom = -0.5;
-sun.shadow.camera.near = 0.1; sun.shadow.camera.far = 10;
-sun.shadow.bias = -0.0005;
-scene.add(sun, sun.target);
-
-// 床（影だけ落とす）と、目安の円
-const floor = new THREE.Mesh(new THREE.PlaneGeometry(8, 8), new THREE.ShadowMaterial({ opacity: 0.18 }));
-floor.rotation.x = -Math.PI / 2;
-floor.receiveShadow = true;
-scene.add(floor);
-const ring = new THREE.Mesh(new THREE.RingGeometry(0.55, 0.565, 64), new THREE.MeshBasicMaterial({ color: 0x9a9aa0, transparent: true, opacity: 0.5 }));
-ring.rotation.x = -Math.PI / 2;
-ring.position.y = 0.001;
-scene.add(ring);
-
-// 椅子（座るポーズのときだけ）
-const seat = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.04, 0.4), new THREE.MeshLambertMaterial({ color: 0xb9a88f }));
-seat.castShadow = true; seat.receiveShadow = true;
-const seatLegs = new THREE.Group();
-for (const [x, z] of [[-0.18, -0.17], [0.18, -0.17], [-0.18, 0.17], [0.18, 0.17]]) {
-  const leg = new THREE.Mesh(new THREE.BoxGeometry(0.03, 1, 0.03), seat.material);
-  leg.position.set(x, -0.5, z);
-  leg.castShadow = true;
-  seatLegs.add(leg);
-}
-seat.add(seatLegs);
-seat.visible = false;
-scene.add(seat);
-
-// ---------- 状態 ----------
-const V = {
-  rig: null, model: '', loading: null,
-  pose: 'stand', bones: null, vpd: null,
-  yaw: 25, pitch: 8, lens: 50, light: -40, dist: 1, zoom: 1,
-  look: 'color', structure: false, visible: true,
-  box: new THREE.Box3(), center: new THREE.Vector3(),
-  active: false, dirty: true,
-};
-const orig = new Map(); // メッシュ → 元のマテリアル
-const looks = {}; // 見せ方 → (元のマテリアル → 置きかえ)
-
-// ---------- 読み込み ----------
+// ---------- 読み込み（表示どうしで共有） ----------
 // どの形式のモデルも「リグ」にそろえて扱う：
 //   root（場面に置くもの）・bone(VRM のボーン名) → 実際のボーン・pose(ボーン名 → [x,y,z]度)・poseVpd(VPD)・info
 const gltfLoader = new GLTFLoader();
 gltfLoader.register((parser) => new VRMLoaderPlugin(parser));
 const mmdLoader = new MMDLoader();
 const mmdHelper = new MMDAnimationHelper({ pmxAnimation: true });
+const views = new Set();
 // テクスチャは後から届くので、1つ届くたびに描き直す（でないと、届く前の何も無い絵のまま）
-mmdLoader.manager.onProgress = () => { V.dirty = true; };
-mmdLoader.manager.onLoad = () => { V.dirty = true; };
+const redrawAll = () => views.forEach((v) => v.texturesArrived());
+mmdLoader.manager.onProgress = redrawAll;
+mmdLoader.manager.onLoad = redrawAll;
 const invoke = (cmd, args) => window.__TAURI__.core.invoke(cmd, args);
 const fileUrl = (p) => window.__TAURI__.core.convertFileSrc(p);
 
@@ -277,466 +232,964 @@ async function mmdRig(path, kind, textures, info) {
   };
 }
 
+// ---------- 表示を1つ作る ----------
 /**
- * モデルを読み込む。spec は "study" / "uniform"（同梱）か、{ key, path }（自分で用意したファイル）。
- * 読み込んだら、そのモデルの情報（名前・利用条件・PMX のコメントなど）を返す
+ * @param {{ canvas: HTMLCanvasElement, statusEl?: HTMLElement }} opts
+ * 返すもの（API）は下の「外に見せる」を見る
  */
-async function loadModel(spec) {
-  const key = typeof spec === 'string' ? (MODEL_URL[spec] ? spec : 'study') : spec.key;
-  if (V.model === key && V.rig) return V.rig.info;
-  if (V.loading && V.loading.key === key) return (await V.loading.p).info;
-  const p = (async () => {
-    setStatus('モデルを読み込み中…');
-    if (typeof spec === 'string') return vrmRig(MODEL_URL[key], { key, kind: 'vrm', name: key, bundled: true });
-    const f = await invoke('allow_model', { path: spec.path });
-    if (f.kind === 'vpd') throw new Error('これはポーズ（VPD）のファイルです');
-    const info = { key, kind: f.kind, name: f.name, path: f.path };
-    if (f.kind === 'vrm') return vrmRig(fileUrl(f.path), info);
-    return mmdRig(f.path, f.kind, f.textures, info);
-  })();
-  V.loading = { key, p };
-  try {
-    const rig = await p;
-    if (V.loading && V.loading.key !== key) { rig.dispose(); return rig.info; } // 途中で別のモデルに替えた
-    if (V.rig) {
-      scene.remove(V.rig.root);
-      V.rig.dispose();
-      for (const k of Object.keys(looks)) delete looks[k];
-    }
-    orig.clear();
-    rig.root.traverse((o) => {
-      if (o.isMesh) {
+export function createFigureView({ canvas, statusEl = null }) {
+  // ---------- 場面 ----------
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, preserveDrawingBuffer: true });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+  const scene = new THREE.Scene();
+  const over = new THREE.Scene(); // いつも手前に重ねるもの（箱と円柱）
+  const camera = new THREE.PerspectiveCamera(30, 1, 0.05, 50);
+  const hemi = new THREE.HemisphereLight(0xffffff, 0x8a8a8a, 1.1);
+  scene.add(hemi);
+  const sun = new THREE.DirectionalLight(0xffffff, 2.2);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(2048, 2048);
+  sun.shadow.camera.left = -1.5; sun.shadow.camera.right = 1.5;
+  sun.shadow.camera.top = 2.2; sun.shadow.camera.bottom = -0.5;
+  sun.shadow.camera.near = 0.1; sun.shadow.camera.far = 10;
+  sun.shadow.bias = -0.0005;
+  sun.shadow.normalBias = 0.01;
+  scene.add(sun, sun.target);
+
+  // 床（影だけ落とす）と、目安の円
+  const shadowFloorMat = new THREE.ShadowMaterial({ opacity: 0.18 });
+  const solidFloorMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, metalness: 0 });
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(12, 12), shadowFloorMat);
+  floor.rotation.x = -Math.PI / 2;
+  floor.receiveShadow = true;
+  scene.add(floor);
+  const ring = new THREE.Mesh(new THREE.RingGeometry(0.55, 0.565, 64), new THREE.MeshBasicMaterial({ color: 0x9a9aa0, transparent: true, opacity: 0.5 }));
+  ring.rotation.x = -Math.PI / 2;
+  ring.position.y = 0.001;
+  scene.add(ring);
+
+  // 椅子（座るポーズのときだけ）
+  const seat = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.04, 0.4), new THREE.MeshStandardMaterial({ color: 0xb9a88f, roughness: 0.7 }));
+  seat.castShadow = true; seat.receiveShadow = true;
+  const seatLegs = new THREE.Group();
+  for (const [x, z] of [[-0.18, -0.17], [0.18, -0.17], [-0.18, 0.17], [0.18, 0.17]]) {
+    const leg = new THREE.Mesh(new THREE.BoxGeometry(0.03, 1, 0.03), seat.material);
+    leg.position.set(x, -0.5, z);
+    leg.castShadow = true;
+    seatLegs.add(leg);
+  }
+  seat.add(seatLegs);
+  seat.visible = false;
+  scene.add(seat);
+
+  // ---------- 状態 ----------
+  const V = {
+    rig: null, model: '', loading: null,
+    pose: 'stand', bones: null, vpd: null,
+    lens: 50, light: -40, lightHeight: 45,
+    look: 'color', structure: false, visible: true, outline: true,
+    quality: 'fast', controls: 'standard',
+    box: new THREE.Box3(), center: new THREE.Vector3(), framed: false,
+    active: false, dirty: true, interactive: true,
+  };
+  const orig = new Map(); // メッシュ → 元のマテリアル
+  const looks = {}; // 見せ方 → (元のマテリアル → 置きかえ)
+  const markDirty = () => { V.dirty = true; };
+
+  // ---------- モデル ----------
+  async function loadModel(spec) {
+    const key = typeof spec === 'string' ? (MODEL_URL[spec] ? spec : 'study') : spec.key;
+    if (V.model === key && V.rig) return V.rig.info;
+    if (V.loading && V.loading.key === key) return (await V.loading.p).info;
+    const p = (async () => {
+      setStatus('モデルを読み込み中…');
+      if (typeof spec === 'string') return vrmRig(MODEL_URL[key], { key, kind: 'vrm', name: key, bundled: true });
+      const f = await invoke('allow_model', { path: spec.path });
+      if (f.kind === 'vpd') throw new Error('これはポーズ（VPD）のファイルです');
+      const info = { key, kind: f.kind, name: f.name, path: f.path };
+      if (f.kind === 'vrm') return vrmRig(fileUrl(f.path), info);
+      return mmdRig(f.path, f.kind, f.textures, info);
+    })();
+    V.loading = { key, p };
+    try {
+      const rig = await p;
+      if (V.loading && V.loading.key !== key) { rig.dispose(); return rig.info; } // 途中で別のモデルに替えた
+      if (V.rig) {
+        scene.remove(V.rig.root);
+        V.rig.dispose();
+        for (const k of Object.keys(looks)) delete looks[k];
+      }
+      orig.clear();
+      rig.root.traverse((o) => {
+        if (!o.isMesh) return;
         o.castShadow = true;
         o.receiveShadow = true;
         o.frustumCulled = false;
         orig.set(o, o.material);
+        // VRM（MToon）は自分の輪郭線を持っているので、重ねて描かない
+        if (rig.kind === 'vrm') [].concat(o.material).forEach((m) => { m.userData.outlineParameters = { visible: false }; });
+      });
+      V.rig = rig;
+      V.model = key;
+      scene.add(rig.root);
+      V.framed = false; // 新しいモデルは全身が入るように合わせ直す
+      if (V.vpd && rig.poseVpd) applyVpd(V.vpd);
+      else applyPose(V.pose, V.bones);
+      applyLook();
+      setStatus('');
+      return rig.info;
+    } catch (e) {
+      setStatus('モデルを読み込めませんでした');
+      throw e;
+    } finally {
+      if (V.loading && V.loading.p === p) V.loading = null;
+    }
+  }
+
+  // ---------- ポーズ ----------
+  function applyPose(id, bones) {
+    V.pose = Figure.POSE[id] ? id : 'stand';
+    V.bones = bones || Figure.boneRotations(Figure.POSE[V.pose]);
+    V.vpd = null;
+    if (!V.rig) return;
+    V.rig.root.position.set(0, 0, 0);
+    V.rig.pose(V.bones);
+    settle(Figure.POSE[V.pose]);
+  }
+
+  /** VPD のポーズ（PMX・PMD のモデルだけ） */
+  function applyVpd(vpd) {
+    V.vpd = vpd;
+    if (!V.rig || !V.rig.poseVpd) return false;
+    V.rig.root.position.set(0, 0, 0);
+    V.rig.poseVpd(vpd);
+    settle({});
+    return true;
+  }
+
+  /** 床に足（座るポーズなら腰）を着けて、表示の範囲と骨組みを合わせる */
+  function settle(pose) {
+    const root = V.rig.root;
+    root.updateMatrixWorld(true);
+    const box = skinnedBox(root);
+    let lift = -box.min.y;
+    if (pose.air) lift += 0.28;
+    root.position.y = lift;
+    root.updateMatrixWorld(true);
+    root.traverse((o) => { if (o.isSkinnedMesh) o.computeBoundingSphere(); }); // ダブルクリックで当たりを取るため
+    const prevCenter = V.center.clone();
+    V.box.copy(box).translate(new THREE.Vector3(0, lift, 0));
+    V.box.getCenter(V.center);
+    placeSeat(pose);
+    updateStructure();
+    if (!V.framed) frameAll();
+    else {
+      // 見ている向きと寄り方はそのままに、体の中心が動いた分だけついていく
+      const d = V.center.clone().sub(prevCenter);
+      controls.target.add(d);
+      camera.position.add(d);
+      controls.update();
+    }
+    rt.scene = true;
+    V.dirty = true;
+  }
+
+  /** スキンを適用した後の形の箱（SkinnedMesh の境界を計算し直す） */
+  function skinnedBox(root) {
+    const box = new THREE.Box3();
+    root.traverse((o) => {
+      if (o.isSkinnedMesh) {
+        o.computeBoundingBox();
+        box.union(o.boundingBox.clone().applyMatrix4(o.matrixWorld));
+      } else if (o.isMesh) {
+        box.expandByObject(o);
       }
     });
-    V.rig = rig;
-    V.model = key;
-    scene.add(rig.root);
-    if (V.vpd && rig.poseVpd) applyVpd(V.vpd);
-    else applyPose(V.pose, V.bones);
-    applyLook();
-    setStatus('');
-    return rig.info;
-  } catch (e) {
-    setStatus('モデルを読み込めませんでした');
-    throw e;
-  } finally {
-    if (V.loading && V.loading.p === p) V.loading = null;
+    return box;
   }
-}
 
-// ---------- ポーズ ----------
-const tmpV = new THREE.Vector3();
+  function bonePos(name, out = new THREE.Vector3()) {
+    const n = V.rig && V.rig.bone(name);
+    return n ? n.getWorldPosition(out) : null;
+  }
 
-function applyPose(id, bones) {
-  V.pose = Figure.POSE[id] ? id : 'stand';
-  V.bones = bones || Figure.boneRotations(Figure.POSE[V.pose]);
-  V.vpd = null;
-  if (!V.rig) return;
-  V.rig.root.position.set(0, 0, 0);
-  V.rig.pose(V.bones);
-  settle(Figure.POSE[V.pose]);
-}
+  function placeSeat(pose) {
+    seat.visible = !!pose.seat;
+    if (!pose.seat || !V.rig) return;
+    const l = bonePos('leftUpperLeg'), r = bonePos('rightUpperLeg');
+    const hips = bonePos('hips');
+    const y = Math.min(l.y, r.y) - 0.085;
+    seat.position.set(hips.x, y - 0.02, hips.z + 0.06);
+    seatLegs.children.forEach((leg) => { leg.scale.y = Math.max(0.05, y - 0.02); leg.position.y = -leg.scale.y / 2; });
+    V.box.expandByPoint(new THREE.Vector3(seat.position.x, 0, seat.position.z + 0.2));
+  }
 
-/** VPD のポーズ（PMX・PMD のモデルだけ） */
-function applyVpd(vpd) {
-  V.vpd = vpd;
-  if (!V.rig || !V.rig.poseVpd) return false;
-  V.rig.root.position.set(0, 0, 0);
-  V.rig.poseVpd(vpd);
-  settle({});
-  return true;
-}
-
-/** 床に足（座るポーズなら腰）を着けて、表示の範囲と骨組みを合わせる */
-function settle(pose) {
-  const root = V.rig.root;
-  root.updateMatrixWorld(true);
-  const box = skinnedBox(root);
-  let lift = -box.min.y;
-  if (pose.air) lift += 0.28;
-  root.position.y = lift;
-  root.updateMatrixWorld(true);
-  V.box.copy(box).translate(new THREE.Vector3(0, lift, 0));
-  V.box.getCenter(V.center);
-  placeSeat(pose);
-  updateStructure();
-  V.dirty = true;
-}
-
-/** スキンを適用した後の形の箱（SkinnedMesh の境界を計算し直す） */
-function skinnedBox(root) {
-  const box = new THREE.Box3();
-  root.traverse((o) => {
-    if (o.isSkinnedMesh) {
-      o.computeBoundingBox();
-      const b = o.boundingBox.clone().applyMatrix4(o.matrixWorld);
-      box.union(b);
-    } else if (o.isMesh) {
-      box.expandByObject(o);
-    }
-  });
-  return box;
-}
-
-function bonePos(name, out = new THREE.Vector3()) {
-  const n = V.rig && V.rig.bone(name);
-  return n ? n.getWorldPosition(out) : null;
-}
-
-function placeSeat(pose) {
-  seat.visible = !!pose.seat;
-  if (!pose.seat || !V.rig) return;
-  const l = bonePos('leftUpperLeg'), r = bonePos('rightUpperLeg');
-  const hips = bonePos('hips');
-  const y = Math.min(l.y, r.y) - 0.085;
-  seat.position.set(hips.x, y - 0.02, hips.z + 0.06);
-  seatLegs.children.forEach((leg) => { leg.scale.y = Math.max(0.05, y - 0.02); leg.position.y = -leg.scale.y / 2; });
-  // 椅子を含めて箱を広げる
-  V.box.expandByPoint(new THREE.Vector3(seat.position.x, 0, seat.position.z + 0.2));
-}
-
-// ---------- 見せ方（色・粘土・2階調・シルエット） ----------
-// 粘土などに替えても、髪や目の形（テクスチャの透明な部分）は元のテクスチャで切り抜く
-function alphaOnly(mat) {
-  mat.onBeforeCompile = (sh) => {
-    sh.fragmentShader = sh.fragmentShader.replace(
-      '#include <map_fragment>',
-      '#ifdef USE_MAP\n  diffuseColor.a *= texture2D( map, vMapUv ).a;\n#endif',
-    );
-  };
-  mat.customProgramCacheKey = () => 'alpha-only';
-  return mat;
-}
-
-let toonGrad = null;
-function toonGradient() {
-  if (toonGrad) return toonGrad;
-  const data = new Uint8Array([90, 90, 90, 255, 235, 235, 235, 255]);
-  toonGrad = new THREE.DataTexture(data, 2, 1, THREE.RGBAFormat);
-  toonGrad.minFilter = toonGrad.magFilter = THREE.NearestFilter;
-  toonGrad.needsUpdate = true;
-  return toonGrad;
-}
-
-function makeLook(kind, m) {
-  const common = {
-    map: m.map || null,
-    transparent: !!m.transparent,
-    alphaTest: m.alphaTest || 0,
-    side: m.side,
-    depthWrite: m.depthWrite,
-  };
-  // 目のハイライトなど、重ねて描く小さな部品は粘土では消す（白い四角に見えるため）
-  const overlayPart = m.transparent && /Highlight|EyeIris|FaceBrow|Eyeline/i.test(m.name || '');
-  let mat;
-  if (kind === 'clay') mat = new THREE.MeshLambertMaterial({ ...common, color: 0xd9d6d0 });
-  else if (kind === 'toon') mat = new THREE.MeshToonMaterial({ ...common, color: 0xe9e6e0, gradientMap: toonGradient() });
-  else mat = new THREE.MeshBasicMaterial({ ...common, color: 0x33363d });
-  if (overlayPart && kind !== 'silhouette') mat.visible = false;
-  if (overlayPart && kind === 'silhouette') mat.visible = false;
-  return alphaOnly(mat);
-}
-
-function applyLook() {
-  if (!V.rig) return;
-  const kind = V.look;
-  V.rig.root.traverse((o) => {
-    if (!o.isMesh || !orig.has(o)) return;
-    const base = orig.get(o);
-    if (kind === 'color') { o.material = base; return; }
-    const cache = (looks[kind] = looks[kind] || new Map());
-    const conv = (m) => {
-      if (!cache.has(m)) cache.set(m, makeLook(kind, m));
-      return cache.get(m);
+  // ---------- 見せ方（色・粘土・2階調・シルエット） ----------
+  // 粘土などに替えても、髪や目の形（テクスチャの透明な部分）は元のテクスチャで切り抜く
+  function alphaOnly(mat) {
+    mat.onBeforeCompile = (sh) => {
+      sh.fragmentShader = sh.fragmentShader.replace(
+        '#include <map_fragment>',
+        '#ifdef USE_MAP\n  diffuseColor.a *= texture2D( map, vMapUv ).a;\n#endif',
+      );
     };
-    o.material = Array.isArray(base) ? base.map(conv) : conv(base);
-  });
-  // シルエットでは影と床の円を消す
-  floor.visible = kind !== 'silhouette';
-  ring.visible = kind !== 'silhouette';
-  V.dirty = true;
-}
-
-// ---------- 骨組み（答え合わせで重ねる箱と円柱） ----------
-const structure = new THREE.Group();
-structure.visible = false;
-scene.add(structure);
-const SEG = [
-  ['leftUpperArm', 'leftLowerArm', 0.036], ['leftLowerArm', 'leftHand', 0.028],
-  ['rightUpperArm', 'rightLowerArm', 0.036], ['rightLowerArm', 'rightHand', 0.028],
-  ['leftUpperLeg', 'leftLowerLeg', 0.06], ['leftLowerLeg', 'leftFoot', 0.04],
-  ['rightUpperLeg', 'rightLowerLeg', 0.06], ['rightLowerLeg', 'rightFoot', 0.04],
-  ['neck', 'head', 0.032],
-];
-const lineMat = new THREE.LineBasicMaterial({ color: 0xe0463a, transparent: true, opacity: 0.95, depthTest: false });
-const faceMat = new THREE.MeshBasicMaterial({ color: 0xe0463a, transparent: true, opacity: 0.12, depthTest: false, depthWrite: false, side: THREE.DoubleSide });
-const backMat = new THREE.LineBasicMaterial({ color: 0xe0463a, transparent: true, opacity: 0.3, depthTest: false });
-
-function wireOf(geo) {
-  const g = new THREE.Group();
-  g.add(new THREE.Mesh(geo, faceMat));
-  g.add(new THREE.LineSegments(new THREE.EdgesGeometry(geo, 1), lineMat));
-  g.renderOrder = 10;
-  g.children.forEach((c) => { c.renderOrder = 10; });
-  return g;
-}
-// 円柱：薄い面＋両端の楕円（向きがわかるように）＋縦の線4本
-const cylinders = SEG.map(([, , r]) => {
-  const g = new THREE.Group();
-  const face = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.85, r, 1, 16, 1, true), faceMat);
-  face.renderOrder = 10;
-  g.add(face);
-  const rr = (y) => r * (y > 0 ? 0.85 : 1); // 根元（下側 = -0.5）を太く
-  for (const y of [0.5, -0.5]) {
-    const ell = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(
-      Array.from({ length: 24 }, (_, i) => new THREE.Vector3(Math.cos(i / 24 * Math.PI * 2) * rr(y), y, Math.sin(i / 24 * Math.PI * 2) * rr(y))),
-    ), lineMat);
-    ell.renderOrder = 10;
-    g.add(ell);
+    mat.customProgramCacheKey = () => 'alpha-only';
+    return mat;
   }
-  const pts = [];
-  for (let i = 0; i < 4; i++) {
-    const a = (i / 4) * Math.PI * 2;
-    pts.push(new THREE.Vector3(Math.cos(a) * rr(-0.5), -0.5, Math.sin(a) * rr(-0.5)), new THREE.Vector3(Math.cos(a) * rr(0.5), 0.5, Math.sin(a) * rr(0.5)));
+
+  let toonGrad = null;
+  function toonGradient() {
+    if (toonGrad) return toonGrad;
+    const data = new Uint8Array([90, 90, 90, 255, 235, 235, 235, 255]);
+    toonGrad = new THREE.DataTexture(data, 2, 1, THREE.RGBAFormat);
+    toonGrad.minFilter = toonGrad.magFilter = THREE.NearestFilter;
+    toonGrad.needsUpdate = true;
+    return toonGrad;
   }
-  const sides = new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(pts), lineMat);
-  sides.renderOrder = 10;
-  g.add(sides);
-  structure.add(g);
-  return g;
-});
-const chestBox = wireOf(new THREE.BoxGeometry(1, 1, 1));
-const pelvisBox = wireOf(new THREE.BoxGeometry(1, 1, 1));
-const headBall = (() => {
-  const g = new THREE.Group();
-  const ball = new THREE.Mesh(new THREE.SphereGeometry(1, 24, 16), faceMat);
-  g.add(ball);
-  const circle = (axis) => {
-    const pts = Array.from({ length: 48 }, (_, i) => {
-      const a = (i / 48) * Math.PI * 2;
-      return axis === 'x' ? new THREE.Vector3(0, Math.cos(a), Math.sin(a)) : axis === 'y' ? new THREE.Vector3(Math.cos(a), 0, Math.sin(a)) : new THREE.Vector3(Math.cos(a), Math.sin(a), 0);
+
+  // レイトレーシングの粘土用：色を白にして透明な部分（アルファ）だけ残したテクスチャ
+  const whiteTex = new Map();
+  function alphaTexture(tex) {
+    if (!tex || !tex.image) return null;
+    if (whiteTex.has(tex)) return whiteTex.get(tex);
+    let out = null;
+    try {
+      const img = tex.image;
+      const w = img.width, h = img.height;
+      const c = document.createElement('canvas');
+      const s = Math.min(1, 1024 / Math.max(w, h));
+      c.width = Math.max(1, Math.round(w * s)); c.height = Math.max(1, Math.round(h * s));
+      const g = c.getContext('2d');
+      g.drawImage(img, 0, 0, c.width, c.height);
+      const d = g.getImageData(0, 0, c.width, c.height);
+      for (let i = 0; i < d.data.length; i += 4) { d.data[i] = d.data[i + 1] = d.data[i + 2] = 255; }
+      g.putImageData(d, 0, 0);
+      out = new THREE.CanvasTexture(c);
+      out.colorSpace = THREE.SRGBColorSpace;
+      out.flipY = tex.flipY;
+      out.wrapS = tex.wrapS; out.wrapT = tex.wrapT;
+      out.repeat.copy(tex.repeat); out.offset.copy(tex.offset);
+    } catch (_) { out = null; }
+    whiteTex.set(tex, out);
+    return out;
+  }
+
+  // VRM（MToon）の輪郭線は、体を包む裏向きの殻。ふつうの描画では線に見えるが、光の計算では体を覆ってしまう
+  const isOutlineShell = (m) => !!m.isOutline || /\(Outline\)/.test(m.name || '');
+  const isOverlayPart = (m) => m.transparent && /Highlight|EyeIris|FaceBrow|Eyeline/i.test(m.name || '');
+  const CLAY = 0xd9d6d0;
+
+  function makeLook(kind, m) {
+    const common = { map: m.map || null, transparent: !!m.transparent, alphaTest: m.alphaTest || 0, side: m.side, depthWrite: m.depthWrite };
+    let mat;
+    if (kind === 'pt-color' || kind === 'pt-clay') {
+      // レイトレーシング：元の色とテクスチャ（粘土なら白に、形の切り抜きだけ残す）で、つやの少ない物として計算する。
+      // 透明な部分は「半分より薄ければ無い」として切り抜く（髪の毛のように何枚も重なると、半透明のままでは黒くなる）
+      const cut = !!m.map && (m.transparent || m.alphaTest > 0);
+      const clay = kind === 'pt-clay';
+      mat = new THREE.MeshStandardMaterial({
+        map: clay ? (cut ? alphaTexture(m.map) : null) : (m.map || null),
+        color: clay ? CLAY : m.color && m.color.isColor ? m.color.clone() : new THREE.Color(1, 1, 1),
+        side: m.side, roughness: clay ? 0.9 : 0.75, metalness: 0,
+        transparent: false, alphaTest: cut ? Math.max(0.35, m.alphaTest || 0) : 0,
+      });
+      const hide = (m.opacity ?? 1) <= 0.01 || m.visible === false || isOutlineShell(m) || (clay && isOverlayPart(m));
+      if (hide) mat.userData.ptSkip = true; // 光の計算に渡さない
+      return mat;
+    }
+    if (kind === 'clay') mat = new THREE.MeshStandardMaterial({ ...common, color: CLAY, roughness: 0.9, metalness: 0 });
+    else if (kind === 'toon') mat = new THREE.MeshToonMaterial({ ...common, color: 0xe9e6e0, gradientMap: toonGradient() });
+    else mat = new THREE.MeshBasicMaterial({ ...common, color: 0x33363d });
+    // 目のハイライトなど、重ねて描く小さな部品は消す（白い四角に見えるため）
+    if (isOverlayPart(m) || isOutlineShell(m)) mat.visible = false;
+    // 輪郭線：2階調はアニメ調の細い線、粘土とシルエットはなし
+    mat.userData.outlineParameters = kind === 'toon' ? { thickness: 0.003, color: [0.12, 0.12, 0.14], alpha: 1 } : { visible: false };
+    return alphaOnly(mat);
+  }
+
+  /** 今の見せ方と画質で、どのマテリアルを使うか */
+  const lookKey = () => (rtUsable() ? `pt-${V.look}` : V.look);
+
+  function applyLook() {
+    if (!V.rig) return;
+    const kind = lookKey();
+    V.rig.root.traverse((o) => {
+      if (!o.isMesh || !orig.has(o)) return;
+      const base = orig.get(o);
+      if (kind === 'color') { o.material = base; return; }
+      const cache = (looks[kind] = looks[kind] || new Map());
+      const conv = (m) => {
+        if (!cache.has(m)) cache.set(m, makeLook(kind, m));
+        return cache.get(m);
+      };
+      o.material = Array.isArray(base) ? base.map(conv) : conv(base);
     });
-    const l = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(pts), lineMat);
-    l.renderOrder = 10;
-    return l;
-  };
-  g.add(circle('x'), circle('y'), circle('z'));
-  g.renderOrder = 10;
-  return g;
-})();
-// 背骨の線
-const spineLine = new THREE.Line(new THREE.BufferGeometry().setFromPoints(Array.from({ length: 5 }, () => new THREE.Vector3())), lineMat);
-spineLine.renderOrder = 10;
-// 重心の線（首の付け根から真下）
-const plumb = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]), backMat);
-plumb.renderOrder = 10;
-structure.add(chestBox, pelvisBox, headBall, spineLine, plumb);
-
-const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _q = new THREE.Quaternion(), _up = new THREE.Vector3(0, 1, 0);
-
-function updateStructure() {
-  structure.visible = V.structure && !!V.rig;
-  if (!structure.visible) return;
-  SEG.forEach(([a, b], i) => {
-    const pa = bonePos(a, _a), pb = bonePos(b, _b);
-    const g = cylinders[i];
-    if (!pa || !pb) { g.visible = false; return; }
-    g.visible = true;
-    const len = pa.distanceTo(pb);
-    g.position.copy(pa).add(pb).multiplyScalar(0.5);
-    g.quaternion.setFromUnitVectors(_up, tmpV.copy(pb).sub(pa).normalize());
-    g.scale.set(1, len, 1);
-  });
-  const rig = V.rig;
-  // 胸の箱：上胸（なければ胸）の向き。幅は肩の間、高さは胸から首まで
-  const chest = rig.bone('upperChest') || rig.bone('chest') || rig.bone('spine');
-  const ls = bonePos('leftUpperArm', new THREE.Vector3()), rs = bonePos('rightUpperArm', new THREE.Vector3());
-  const hips = bonePos('hips', new THREE.Vector3());
-  const spine = bonePos('spine', new THREE.Vector3()) || hips.clone();
-  const chestP = bonePos('chest', new THREE.Vector3()) || spine.clone();
-  const headP = bonePos('head', new THREE.Vector3()) || chestP.clone();
-  const neck = bonePos('neck', new THREE.Vector3()) || headP.clone();
-  const lu = bonePos('leftUpperLeg', new THREE.Vector3()), ru = bonePos('rightUpperLeg', new THREE.Vector3());
-  if (!ls || !rs || !lu || !ru || !rig.bone('head')) { structure.visible = false; return; }
-  if (chest) {
-    chest.getWorldQuaternion(_q);
-    const w = ls.distanceTo(rs) * 0.82;
-    const hgt = neck.distanceTo(chestP) * 1.15;
-    chestBox.quaternion.copy(_q);
-    chestBox.scale.set(w, hgt, w * 0.6);
-    chestBox.position.copy(neck).add(chestP).multiplyScalar(0.5);
-  }
-  const hipsNode = rig.bone('hips');
-  hipsNode.getWorldQuaternion(_q);
-  const pw = lu.distanceTo(ru) * 1.75;
-  pelvisBox.quaternion.copy(_q);
-  pelvisBox.scale.set(pw, pw * 0.6, pw * 0.62);
-  pelvisBox.position.copy(hips).add(lu).add(ru).multiplyScalar(1 / 3);
-  // 頭：頭のボーンから少し上が頭の中心
-  const headNode = rig.bone('head');
-  headNode.getWorldQuaternion(_q);
-  headBall.quaternion.copy(_q);
-  headBall.position.copy(headP).add(tmpV.set(0, 0.085, 0.012).applyQuaternion(_q));
-  headBall.scale.setScalar(0.098);
-  const sp = spineLine.geometry.attributes.position;
-  [hips, spine, chestP, neck, headP].forEach((p, i) => sp.setXYZ(i, p.x, p.y, p.z));
-  sp.needsUpdate = true;
-  const pp = plumb.geometry.attributes.position;
-  pp.setXYZ(0, neck.x, neck.y, neck.z);
-  pp.setXYZ(1, neck.x, 0, neck.z);
-  pp.needsUpdate = true;
-  V.dirty = true;
-}
-
-// ---------- カメラ ----------
-function size() {
-  const r = canvas.parentElement.getBoundingClientRect();
-  return { w: Math.max(1, r.width), h: Math.max(1, r.height) };
-}
-
-function updateCamera() {
-  const { w, h } = size();
-  const fov = Figure.lensFov(V.lens);
-  camera.fov = fov;
-  camera.aspect = w / h;
-  // 全身（椅子も含む）が入る距離
-  const bh = Math.max(0.6, V.box.max.y - V.box.min.y);
-  const bw = Math.max(0.4, Math.hypot(V.box.max.x - V.box.min.x, V.box.max.z - V.box.min.z));
-  const vfov = fov * DEG;
-  const hfov = 2 * Math.atan(Math.tan(vfov / 2) * camera.aspect);
-  const need = Math.max((bh * 0.56) / Math.tan(vfov / 2), (bw * 0.56) / Math.tan(hfov / 2)) + bw * 0.3;
-  const dist = need / V.zoom;
-  const yaw = V.yaw * DEG, pitch = V.pitch * DEG;
-  const tgt = V.center;
-  camera.position.set(
-    tgt.x + dist * Math.cos(pitch) * Math.sin(yaw),
-    tgt.y + dist * Math.sin(pitch),
-    tgt.z + dist * Math.cos(pitch) * Math.cos(yaw),
-  );
-  camera.near = Math.max(0.02, dist - 3);
-  camera.far = dist + 5;
-  camera.lookAt(tgt);
-  camera.updateProjectionMatrix();
-  // 光：カメラから見た向き（0＝カメラの真後ろから、＋＝カメラの右から、±180＝逆光）
-  const la = (V.yaw + V.light) * DEG;
-  sun.position.set(V.center.x + Math.sin(la) * 3, V.center.y + 2.6, V.center.z + Math.cos(la) * 3);
-  sun.target.position.copy(V.center);
-}
-
-function resize() {
-  const { w, h } = size();
-  renderer.setSize(w, h, false);
-  V.dirty = true;
-}
-new ResizeObserver(resize).observe(canvas.parentElement);
-
-function frame() {
-  requestAnimationFrame(frame);
-  if (!V.active || !V.dirty) return;
-  V.dirty = false;
-  updateCamera();
-  if (V.rig) V.rig.root.visible = V.visible;
-  seat.visible = V.visible && !!(Figure.POSE[V.pose] || {}).seat;
-  renderer.render(scene, camera);
-}
-requestAnimationFrame(frame);
-
-// ---------- 操作（ドラッグで回す・ホイールで寄る） ----------
-let drag = null;
-canvas.addEventListener('pointerdown', (e) => {
-  if (!V.interactive) return;
-  drag = { x: e.clientX, y: e.clientY, yaw: V.yaw, pitch: V.pitch, light: V.light, shift: e.shiftKey };
-  canvas.setPointerCapture(e.pointerId);
-});
-canvas.addEventListener('pointermove', (e) => {
-  if (!drag) return;
-  const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
-  if (drag.shift) {
-    V.light = Math.round(((drag.light - dx * 0.5 + 540) % 360) - 180);
-  } else {
-    V.yaw = Math.round(((drag.yaw - dx * 0.4 + 540) % 360) - 180);
-    V.pitch = Math.max(-80, Math.min(85, Math.round(drag.pitch + dy * 0.3)));
-  }
-  V.dirty = true;
-  emitChange();
-});
-const endDrag = () => { drag = null; };
-canvas.addEventListener('pointerup', endDrag);
-canvas.addEventListener('pointercancel', endDrag);
-canvas.addEventListener('wheel', (e) => {
-  if (!V.interactive) return;
-  e.preventDefault();
-  V.zoom = Math.max(0.6, Math.min(4, V.zoom * (e.deltaY < 0 ? 1.1 : 1 / 1.1)));
-  V.dirty = true;
-}, { passive: false });
-
-let changeCb = null;
-function emitChange() { if (changeCb) changeCb(view()); }
-function view() { return { yaw: V.yaw, pitch: V.pitch, lens: V.lens, light: V.light }; }
-
-// ---------- 状態表示 ----------
-function setStatus(msg) {
-  const el = document.getElementById('fig-loading');
-  if (!el) return;
-  el.textContent = msg;
-  el.hidden = !msg;
-}
-
-// ---------- お手本窓に渡す ----------
-window.Figure3D = {
-  ready: true,
-  /** 人体モードを開いた・閉じた */
-  setActive(on) {
-    V.active = !!on;
-    if (on) { resize(); V.dirty = true; }
-  },
-  /** モデルを替える（"study" / "uniform" か { key, path }）。読み込んだモデルの情報を返す */
-  async setModel(spec) { const info = await loadModel(spec); V.dirty = true; return info; },
-  /** VPD のポーズを読み込んで当てる。PMX・PMD のモデルでないときは false */
-  async loadVpd(path) {
-    const f = await invoke('allow_model', { path });
-    if (f.kind !== 'vpd') throw new Error('VPD のファイルではありません');
-    const res = await fetch(fileUrl(f.path));
-    if (!res.ok) throw new Error(`ファイルを読めませんでした（${res.status}）`);
-    const vpd = new MMDParser.Parser().parseVpd(decodeText(await res.arrayBuffer()), true);
-    if (!vpd || !Array.isArray(vpd.bones)) throw new Error('VPD として読めませんでした');
-    const ok = applyVpd(vpd);
-    if (!ok) V.vpd = null;
-    return { ok, name: f.name, bones: vpd.bones.length };
-  },
-  /** 今のモデルで VPD のポーズが使えるか */
-  get canVpd() { return !!(V.rig && V.rig.poseVpd); },
-  get vpdActive() { return !!V.vpd; },
-  get info() { return V.rig ? V.rig.info : null; },
-  setPose(id, { jitter = 0 } = {}) {
-    const p = Figure.POSE[id] || Figure.POSE.stand;
-    applyPose(p.id, Figure.boneRotations(p, jitter));
-  },
-  setView(v) {
-    if (v.yaw !== undefined) V.yaw = v.yaw;
-    if (v.pitch !== undefined) V.pitch = v.pitch;
-    if (v.lens !== undefined) V.lens = v.lens;
-    if (v.light !== undefined) V.light = v.light;
-    if (v.zoom !== undefined) V.zoom = v.zoom;
+    const sil = V.look === 'silhouette';
+    floor.visible = !sil;
+    ring.visible = !sil && !rtUsable();
+    floor.material = rtUsable() ? solidFloorMat : shadowFloorMat;
+    rt.scene = true;
     V.dirty = true;
-  },
-  view,
-  setLook(kind) { V.look = ['color', 'clay', 'toon', 'silhouette'].includes(kind) ? kind : 'color'; applyLook(); },
-  setStructure(on) { V.structure = !!on; updateStructure(); V.dirty = true; },
-  /** 記憶で描くときに隠す */
-  setVisible(on) { V.visible = !!on; V.dirty = true; },
-  /** ドラッグで回せるか（ドリル中は回せない） */
-  setInteractive(on) { V.interactive = !!on; canvas.classList.toggle('locked', !on); },
-  onChange(cb) { changeCb = cb; },
-  get pose() { return V.pose; },
-  get model() { return V.model; },
-  /** テスト用：今のボーンの世界座標 */
-  _bone(name) { const p = bonePos(name); return p ? [p.x, p.y, p.z] : null; },
-  _redraw() { V.dirty = true; },
-};
-V.interactive = true;
-window.dispatchEvent(new Event('figure3d-ready'));
+  }
+
+  // ---------- 骨組み（答え合わせで重ねる箱と円柱） ----------
+  const structure = new THREE.Group();
+  structure.visible = false;
+  over.add(structure);
+  const SEG = [
+    ['leftUpperArm', 'leftLowerArm', 0.036], ['leftLowerArm', 'leftHand', 0.028],
+    ['rightUpperArm', 'rightLowerArm', 0.036], ['rightLowerArm', 'rightHand', 0.028],
+    ['leftUpperLeg', 'leftLowerLeg', 0.06], ['leftLowerLeg', 'leftFoot', 0.04],
+    ['rightUpperLeg', 'rightLowerLeg', 0.06], ['rightLowerLeg', 'rightFoot', 0.04],
+    ['neck', 'head', 0.032],
+  ];
+  const lineMat = new THREE.LineBasicMaterial({ color: 0xe0463a, transparent: true, opacity: 0.95, depthTest: false, toneMapped: false });
+  const faceMat = new THREE.MeshBasicMaterial({ color: 0xe0463a, transparent: true, opacity: 0.12, depthTest: false, depthWrite: false, side: THREE.DoubleSide, toneMapped: false });
+  const backMat = new THREE.LineBasicMaterial({ color: 0xe0463a, transparent: true, opacity: 0.3, depthTest: false, toneMapped: false });
+
+  function wireOf(geo) {
+    const g = new THREE.Group();
+    g.add(new THREE.Mesh(geo, faceMat));
+    g.add(new THREE.LineSegments(new THREE.EdgesGeometry(geo, 1), lineMat));
+    return g;
+  }
+  // 円柱：薄い面＋両端の楕円（向きがわかるように）＋縦の線4本
+  const cylinders = SEG.map(([, , r]) => {
+    const g = new THREE.Group();
+    g.add(new THREE.Mesh(new THREE.CylinderGeometry(r * 0.85, r, 1, 16, 1, true), faceMat));
+    const rr = (y) => r * (y > 0 ? 0.85 : 1); // 根元（下側 = -0.5）を太く
+    for (const y of [0.5, -0.5]) {
+      g.add(new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(
+        Array.from({ length: 24 }, (_, i) => new THREE.Vector3(Math.cos(i / 24 * Math.PI * 2) * rr(y), y, Math.sin(i / 24 * Math.PI * 2) * rr(y))),
+      ), lineMat));
+    }
+    const pts = [];
+    for (let i = 0; i < 4; i++) {
+      const a = (i / 4) * Math.PI * 2;
+      pts.push(new THREE.Vector3(Math.cos(a) * rr(-0.5), -0.5, Math.sin(a) * rr(-0.5)), new THREE.Vector3(Math.cos(a) * rr(0.5), 0.5, Math.sin(a) * rr(0.5)));
+    }
+    g.add(new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(pts), lineMat));
+    structure.add(g);
+    return g;
+  });
+  const chestBox = wireOf(new THREE.BoxGeometry(1, 1, 1));
+  const pelvisBox = wireOf(new THREE.BoxGeometry(1, 1, 1));
+  const headBall = (() => {
+    const g = new THREE.Group();
+    g.add(new THREE.Mesh(new THREE.SphereGeometry(1, 24, 16), faceMat));
+    const circle = (axis) => {
+      const pts = Array.from({ length: 48 }, (_, i) => {
+        const a = (i / 48) * Math.PI * 2;
+        return axis === 'x' ? new THREE.Vector3(0, Math.cos(a), Math.sin(a)) : axis === 'y' ? new THREE.Vector3(Math.cos(a), 0, Math.sin(a)) : new THREE.Vector3(Math.cos(a), Math.sin(a), 0);
+      });
+      return new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(pts), lineMat);
+    };
+    g.add(circle('x'), circle('y'), circle('z'));
+    return g;
+  })();
+  const spineLine = new THREE.Line(new THREE.BufferGeometry().setFromPoints(Array.from({ length: 5 }, () => new THREE.Vector3())), lineMat);
+  const plumb = new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]), backMat);
+  structure.add(chestBox, pelvisBox, headBall, spineLine, plumb);
+
+  const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _q = new THREE.Quaternion(), _up = new THREE.Vector3(0, 1, 0), tmpV = new THREE.Vector3();
+
+  function updateStructure() {
+    structure.visible = V.structure && !!V.rig;
+    if (!structure.visible) return;
+    SEG.forEach(([a, b], i) => {
+      const pa = bonePos(a, _a), pb = bonePos(b, _b);
+      const g = cylinders[i];
+      if (!pa || !pb) { g.visible = false; return; }
+      g.visible = true;
+      g.position.copy(pa).add(pb).multiplyScalar(0.5);
+      g.quaternion.setFromUnitVectors(_up, tmpV.copy(pb).sub(pa).normalize());
+      g.scale.set(1, pa.distanceTo(pb), 1);
+    });
+    const rig = V.rig;
+    const chest = rig.bone('upperChest') || rig.bone('chest') || rig.bone('spine');
+    const ls = bonePos('leftUpperArm', new THREE.Vector3()), rs = bonePos('rightUpperArm', new THREE.Vector3());
+    const hips = bonePos('hips', new THREE.Vector3());
+    const spine = bonePos('spine', new THREE.Vector3()) || hips.clone();
+    const chestP = bonePos('chest', new THREE.Vector3()) || spine.clone();
+    const headP = bonePos('head', new THREE.Vector3()) || chestP.clone();
+    const neck = bonePos('neck', new THREE.Vector3()) || headP.clone();
+    const lu = bonePos('leftUpperLeg', new THREE.Vector3()), ru = bonePos('rightUpperLeg', new THREE.Vector3());
+    if (!ls || !rs || !lu || !ru || !rig.bone('head')) { structure.visible = false; return; }
+    if (chest) {
+      chest.getWorldQuaternion(_q);
+      const w = ls.distanceTo(rs) * 0.82;
+      chestBox.quaternion.copy(_q);
+      chestBox.scale.set(w, neck.distanceTo(chestP) * 1.15, w * 0.6);
+      chestBox.position.copy(neck).add(chestP).multiplyScalar(0.5);
+    }
+    rig.bone('hips').getWorldQuaternion(_q);
+    const pw = lu.distanceTo(ru) * 1.75;
+    pelvisBox.quaternion.copy(_q);
+    pelvisBox.scale.set(pw, pw * 0.6, pw * 0.62);
+    pelvisBox.position.copy(hips).add(lu).add(ru).multiplyScalar(1 / 3);
+    rig.bone('head').getWorldQuaternion(_q);
+    headBall.quaternion.copy(_q);
+    headBall.position.copy(headP).add(tmpV.set(0, 0.085, 0.012).applyQuaternion(_q));
+    headBall.scale.setScalar(0.098);
+    const sp = spineLine.geometry.attributes.position;
+    [hips, spine, chestP, neck, headP].forEach((p, i) => sp.setXYZ(i, p.x, p.y, p.z));
+    sp.needsUpdate = true;
+    const pp = plumb.geometry.attributes.position;
+    pp.setXYZ(0, neck.x, neck.y, neck.z);
+    pp.setXYZ(1, neck.x, 0, neck.z);
+    pp.needsUpdate = true;
+    V.dirty = true;
+  }
+
+  // ---------- カメラと操作 ----------
+  // three.js の OrbitControls（ふつうの 3D ビューアと同じ動き：回す・動かす・寄る、なめらかに止まる）
+  const controls = new OrbitControls(camera, canvas);
+  controls.enableDamping = true;
+  controls.dampingFactor = 0.14;
+  controls.screenSpacePanning = true;
+  controls.zoomToCursor = true;
+  controls.rotateSpeed = 0.8;
+  controls.minDistance = 0.15;
+  controls.maxDistance = 20;
+  controls.minPolarAngle = 0.02;
+  controls.maxPolarAngle = Math.PI - 0.02;
+  controls.touches = { ONE: THREE.TOUCH.ROTATE, TWO: THREE.TOUCH.DOLLY_PAN };
+  const MOUSE = { rotate: THREE.MOUSE.ROTATE, pan: THREE.MOUSE.PAN, dolly: THREE.MOUSE.DOLLY };
+  canvas.tabIndex = 0; // キーボードの操作を受けるため
+
+  function setControls(id) {
+    V.controls = Figure.CONTROLS[id] ? id : 'standard';
+    const b = Figure.controlsOf(V.controls).buttons;
+    const m = (x) => (x ? MOUSE[x] : -1);
+    controls.mouseButtons = { LEFT: m(b.left), MIDDLE: m(b.middle), RIGHT: m(b.right) };
+    baseLeft = controls.mouseButtons.LEFT;
+  }
+  let baseLeft = THREE.MOUSE.ROTATE;
+
+  function size() {
+    const r = canvas.parentElement.getBoundingClientRect();
+    return { w: Math.max(1, r.width), h: Math.max(1, r.height) };
+  }
+
+  /** 全身（椅子も含む）がちょうど入る距離 */
+  function fitDistance() {
+    const { w, h } = size();
+    const vfov = Figure.lensFov(V.lens) * DEG;
+    const hfov = 2 * Math.atan(Math.tan(vfov / 2) * (w / h));
+    // モデルがまだ無いときは、ふつうの背の高さで考える
+    const empty = V.box.isEmpty();
+    const bh = empty ? 1.6 : Math.max(0.6, V.box.max.y - V.box.min.y);
+    const bw = empty ? 0.6 : Math.max(0.4, Math.hypot(V.box.max.x - V.box.min.x, V.box.max.z - V.box.min.z));
+    return Math.max((bh * 0.56) / Math.tan(vfov / 2), (bw * 0.56) / Math.tan(hfov / 2)) + bw * 0.3;
+  }
+
+  /** 今のカメラの向き（体の中心から見て） */
+  function angles() {
+    const off = camera.position.clone().sub(controls.target);
+    const len = Math.max(1e-6, off.length());
+    return {
+      yaw: Math.round(Math.atan2(off.x, off.z) / DEG),
+      pitch: Math.round(Math.asin(Math.max(-1, Math.min(1, off.y / len))) / DEG),
+      dist: len,
+    };
+  }
+
+  /** カメラを置く（中心は体の中心。yaw・pitch は度、zoom は全身が入る距離に対する倍率） */
+  function place(yaw, pitch, zoom = 1) {
+    const dist = fitDistance() / Math.max(0.2, zoom);
+    const y = yaw * DEG, p = Math.max(-88, Math.min(88, pitch)) * DEG;
+    controls.target.copy(V.center);
+    camera.position.set(
+      V.center.x + dist * Math.cos(p) * Math.sin(y),
+      V.center.y + dist * Math.sin(p),
+      V.center.z + dist * Math.cos(p) * Math.cos(y),
+    );
+    controls.update();
+    V.framed = true;
+    camChanged();
+  }
+  /** 向きはそのままで、全身が入るように戻す */
+  function frameAll() {
+    const a = V.framed ? angles() : { yaw: 25, pitch: 8 };
+    place(a.yaw, a.pitch, 1);
+  }
+
+  function setLens(mm) {
+    const old = V.lens;
+    V.lens = Figure.LENSES.includes(Number(mm)) ? Number(mm) : 50;
+    if (old === V.lens || !V.framed) return;
+    // レンズを替えても、体の写る大きさはそのまま（近づく・離れる）
+    const k = Math.tan((Figure.lensFov(old) * DEG) / 2) / Math.tan((Figure.lensFov(V.lens) * DEG) / 2);
+    const off = camera.position.clone().sub(controls.target).multiplyScalar(k);
+    camera.position.copy(controls.target).add(off);
+    controls.update();
+    camChanged();
+  }
+
+  function updateProjection() {
+    const { w, h } = size();
+    camera.fov = Figure.lensFov(V.lens);
+    camera.aspect = w / h;
+    const dist = camera.position.distanceTo(controls.target);
+    camera.near = Math.max(0.01, dist * 0.02);
+    camera.far = dist + 30;
+    camera.updateProjectionMatrix();
+    // 光：カメラから見た向き（0＝カメラの真後ろから、＋＝カメラの右から、±180＝逆光）と高さ
+    const la = (angles().yaw + V.light) * DEG;
+    const lh = V.lightHeight * DEG;
+    const c = V.center;
+    sun.position.set(c.x + Math.sin(la) * Math.cos(lh) * 3.5, c.y + Math.sin(lh) * 3.5, c.z + Math.cos(la) * Math.cos(lh) * 3.5);
+    sun.target.position.copy(c);
+    sun.target.updateMatrixWorld();
+  }
+
+  let changeCb = null, lastEmit = 0, emitT = null;
+  function camChanged() {
+    rt.cam = true;
+    V.dirty = true;
+    if (!changeCb) return;
+    // 知らせるのは間をあけて（最後の動きも必ず知らせる）
+    const now = performance.now();
+    clearTimeout(emitT);
+    if (now - lastEmit > 60) { lastEmit = now; changeCb(view()); }
+    else emitT = setTimeout(() => { lastEmit = performance.now(); changeCb(view()); }, 80);
+  }
+  controls.addEventListener('change', camChanged);
+  controls.addEventListener('end', () => { if (changeCb) changeCb(view()); });
+
+  function view() {
+    const a = angles();
+    const fit = fitDistance();
+    return { yaw: a.yaw, pitch: a.pitch, lens: V.lens, light: V.light, zoom: Math.round((fit / a.dist) * 100) / 100 };
+  }
+
+  // Alt＋左ドラッグで光を回す。ペン向けでは Ctrl＋ドラッグで寄る
+  let lightDrag = null;
+  canvas.addEventListener('pointerdown', (e) => {
+    canvas.focus({ preventScroll: true });
+    if (!V.interactive) return;
+    if (e.button === 0 && e.altKey) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      lightDrag = { x: e.clientX, y: e.clientY, light: V.light, h: V.lightHeight };
+      canvas.setPointerCapture(e.pointerId);
+      return;
+    }
+    if (e.button === 0 && Figure.controlsOf(V.controls).ctrlDolly && (e.ctrlKey || e.metaKey)) controls.mouseButtons.LEFT = THREE.MOUSE.DOLLY;
+    else controls.mouseButtons.LEFT = baseLeft;
+  }, { capture: true });
+  canvas.addEventListener('pointermove', (e) => {
+    if (!lightDrag) return;
+    V.light = Math.round(((lightDrag.light - (e.clientX - lightDrag.x) * 0.5 + 540) % 360) - 180);
+    V.lightHeight = Math.max(5, Math.min(85, Math.round(lightDrag.h - (e.clientY - lightDrag.y) * 0.3)));
+    V.dirty = true;
+    rt.light = true;
+    if (changeCb) changeCb(view());
+  });
+  const endLight = () => { if (lightDrag) { lightDrag = null; if (lightCb) lightCb({ light: V.light, lightHeight: V.lightHeight }); } };
+  canvas.addEventListener('pointerup', endLight);
+  canvas.addEventListener('pointercancel', endLight);
+  let lightCb = null;
+
+  // ダブルクリック：そこを回す中心にする
+  const raycaster = new THREE.Raycaster();
+  canvas.addEventListener('dblclick', (e) => {
+    if (!V.interactive || !V.rig) return;
+    const r = canvas.getBoundingClientRect();
+    const p = new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+    raycaster.setFromCamera(p, camera);
+    const meshes = [];
+    V.rig.root.traverse((o) => { if (o.isMesh && o.visible) meshes.push(o); });
+    const hit = raycaster.intersectObjects(meshes, false)[0];
+    if (!hit) return;
+    const d = hit.point.clone().sub(controls.target);
+    controls.target.add(d);
+    camera.position.add(d);
+    controls.update();
+    camChanged();
+  });
+
+  // キーボード：F・Home で全身、テンキー（数字）1・3・7で正面・横・上（Ctrl で反対側）、矢印で回す、＋−で寄る
+  canvas.addEventListener('keydown', (e) => {
+    if (!V.interactive) return;
+    const a = angles();
+    const zoomNow = fitDistance() / a.dist;
+    const k = e.code;
+    let done = true;
+    if (k === 'KeyF' || k === 'Home' || k === 'NumpadDecimal') frameAll();
+    else if (k === 'Numpad1' || k === 'Digit1') place(e.ctrlKey ? 180 : 0, 0, zoomNow);
+    else if (k === 'Numpad3' || k === 'Digit3') place(e.ctrlKey ? -90 : 90, 0, zoomNow);
+    else if (k === 'Numpad7' || k === 'Digit7') place(a.yaw, e.ctrlKey ? -88 : 88, zoomNow);
+    else if (k === 'ArrowLeft' || k === 'Numpad4') place(a.yaw - 15, a.pitch, zoomNow);
+    else if (k === 'ArrowRight' || k === 'Numpad6') place(a.yaw + 15, a.pitch, zoomNow);
+    else if (k === 'ArrowUp' || k === 'Numpad8') place(a.yaw, a.pitch + 15, zoomNow);
+    else if (k === 'ArrowDown' || k === 'Numpad2') place(a.yaw, a.pitch - 15, zoomNow);
+    else if (k === 'NumpadAdd' || k === 'Equal' || k === 'Semicolon') place(a.yaw, a.pitch, zoomNow * 1.15);
+    else if (k === 'NumpadSubtract' || k === 'Minus') place(a.yaw, a.pitch, zoomNow / 1.15);
+    else done = false;
+    if (done) e.preventDefault();
+  });
+
+  // ---------- 画づくり ----------
+  // きれい：まわりからの光（部屋の環境光）・物の間の陰（GTAO）・アニメ調の輪郭線・色の仕上げ
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  let roomEnv = null;
+  const envTexture = () => (roomEnv = roomEnv || pmrem.fromScene(new RoomEnvironment(), 0.04).texture);
+  const outline = new OutlineEffect(renderer, { defaultThickness: 0.003, defaultColor: [0.12, 0.12, 0.14], defaultAlpha: 1 });
+  let composer = null, gtao = null;
+
+  class ScenePass extends Pass {
+    constructor() { super(); this.needsSwap = false; }
+    render(r, writeBuffer, readBuffer) {
+      r.setRenderTarget(this.renderToScreen ? null : readBuffer);
+      r.clear();
+      if (V.outline && V.look !== 'silhouette' && V.look !== 'clay') outline.render(scene, camera);
+      else r.render(scene, camera);
+    }
+  }
+
+  function ensureComposer() {
+    if (composer) return composer;
+    const { w, h } = size();
+    const pr = renderer.getPixelRatio();
+    const target = new THREE.WebGLRenderTarget(w * pr, h * pr, { type: THREE.HalfFloatType, samples: 4 });
+    composer = new EffectComposer(renderer, target);
+    composer.addPass(new ScenePass());
+    gtao = new GTAOPass(scene, camera, w, h);
+    gtao.updateGtaoMaterial({ radius: 0.12, distanceExponent: 1.5, thickness: 1, scale: 1, samples: 16 });
+    gtao.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 6, rings: 2, samples: 16 });
+    gtao.blendIntensity = 0.85;
+    composer.addPass(gtao);
+    composer.addPass(new OutputPass());
+    composer.setSize(w, h);
+    return composer;
+  }
+
+  /** 画面の後ろの色（きれい・レイトレーシングでは背景を塗る） */
+  function backColor() {
+    for (let el = canvas; el && el !== document.documentElement; el = el.parentElement) {
+      const c = getComputedStyle(el).backgroundColor;
+      const m = c && c.match(/rgba?\(([\d.]+),\s*([\d.]+),\s*([\d.]+)(?:,\s*([\d.]+))?\)/);
+      if (m && (m[4] === undefined || Number(m[4]) > 0.5)) return new THREE.Color(`rgb(${m[1]}, ${m[2]}, ${m[3]})`);
+    }
+    return new THREE.Color(0xf2f0ec);
+  }
+
+  // ---------- レイトレーシング（パストレーシング） ----------
+  // 光が物に当たって跳ね返るのを1画素ずつ計算して、少しずつ重ねていく。止まっているほどきれいになる。
+  const rt = { tracer: null, ok: true, scene: true, cam: true, light: true, lastSamples: -1, failed: '' };
+  let rtSky = null;
+  function tracer() {
+    if (rt.tracer || !rt.ok) return rt.tracer;
+    try {
+      const t = new WebGLPathTracer(renderer);
+      t.tiles.set(2, 2);
+      t.minSamples = 2;
+      t.renderDelay = 30;
+      t.fadeDuration = 250;
+      t.dynamicLowRes = true;
+      t.lowResScale = 0.35;
+      t.bounces = 6;
+      t.transmissiveBounces = 40; // 重なった髪の毛の切り抜きを通り抜けられる回数
+      t.filterGlossyFactor = 0.5;
+      t.renderScale = Math.min(1, 1.25 / renderer.getPixelRatio());
+      rt.tracer = t;
+    } catch (e) {
+      rt.ok = false;
+      rt.failed = String(e && e.message ? e.message : e);
+    }
+    return rt.tracer;
+  }
+  /** レイトレーシングで描けるとき（色つき・粘土で、モデルが見えているとき） */
+  const rtUsable = () => V.quality === 'rt' && rt.ok && (V.look === 'color' || V.look === 'clay');
+  const rtRunning = () => rtUsable() && !!V.rig && V.visible && !!tracer();
+
+  // レイトレーシングには、モデルをそのまま渡さず「今のポーズで固めた、材質1つずつの形」に作り直して渡す。
+  // （three-gpu-pathtracer 0.0.23 は材質の番号を頂点ごとに持つので、VRM の輪郭線の殻のように
+  //   同じ頂点を2つの材質で使う形だと番号が上書きされる。マテリアルだけ替えたときも番号を付け直さない）
+  const rtScene = new THREE.Scene();
+  const rtSun = new THREE.DirectionalLight(0xffffff, 2.2);
+  const rtFloor = new THREE.Mesh(floor.geometry, solidFloorMat);
+  rtFloor.rotation.x = -Math.PI / 2;
+  rtScene.add(rtSun, rtSun.target, rtFloor);
+  let rtParts = [];
+
+  const _p = new THREE.Vector3(), _n = new THREE.Vector3(), _sk = new THREE.Matrix4(), _bm = new THREE.Matrix4(), _nm = new THREE.Matrix3();
+  /** 1つのメッシュを今のポーズ・置き場所で固めた位置・向き・UV */
+  function bakeMesh(o) {
+    const g = o.geometry;
+    const pos = g.attributes.position, nor = g.attributes.normal, uv = g.attributes.uv;
+    const n = pos.count;
+    const P = new Float32Array(n * 3), N = new Float32Array(n * 3);
+    const skinned = o.isSkinnedMesh && o.skeleton && g.attributes.skinIndex;
+    const si = skinned && g.attributes.skinIndex, sw = skinned && g.attributes.skinWeight;
+    if (!skinned) _nm.getNormalMatrix(o.matrixWorld);
+    for (let i = 0; i < n; i++) {
+      o.getVertexPosition(i, _p); // 表情（モーフ）と骨の動きを当てた位置（メッシュの中の座標）
+      _p.applyMatrix4(o.matrixWorld);
+      P[i * 3] = _p.x; P[i * 3 + 1] = _p.y; P[i * 3 + 2] = _p.z;
+      if (!nor) continue;
+      _n.fromBufferAttribute(nor, i);
+      if (skinned) {
+        // 向き（法線）も、骨の重みで混ぜた行列で回す
+        const e = _sk.elements;
+        e.fill(0);
+        for (let k = 0; k < 4; k++) {
+          const w = sw.getComponent(i, k);
+          if (!w) continue;
+          const b = si.getComponent(i, k);
+          _bm.multiplyMatrices(o.skeleton.bones[b].matrixWorld, o.skeleton.boneInverses[b]);
+          for (let j = 0; j < 16; j++) e[j] += _bm.elements[j] * w;
+        }
+        _sk.premultiply(o.bindMatrixInverse).multiply(o.bindMatrix).premultiply(o.matrixWorld);
+        _nm.getNormalMatrix(_sk);
+      }
+      _n.applyMatrix3(_nm).normalize();
+      N[i * 3] = _n.x; N[i * 3 + 1] = _n.y; N[i * 3 + 2] = _n.z;
+    }
+    const out = new THREE.BufferGeometry();
+    out.setAttribute('position', new THREE.BufferAttribute(P, 3));
+    if (nor) out.setAttribute('normal', new THREE.BufferAttribute(N, 3));
+    if (uv) out.setAttribute('uv', uv);
+    return out;
+  }
+
+  /** 光の計算に渡す形を作り直す（ポーズ・モデル・見せ方を替えたとき） */
+  function rtBuild() {
+    for (const m of rtParts) { rtScene.remove(m); m.geometry.dispose(); }
+    rtParts = [];
+    const add = (geo, mat) => { const m = new THREE.Mesh(geo, mat); rtScene.add(m); rtParts.push(m); };
+    const skip = (m) => !m || m.visible === false || m.userData.ptSkip;
+    V.rig.root.updateMatrixWorld(true);
+    V.rig.root.traverseVisible((o) => {
+      if (!o.isMesh) return;
+      const mats = [].concat(o.material);
+      if (mats.every(skip)) return;
+      const baked = bakeMesh(o);
+      const g = o.geometry;
+      const total = g.index ? g.index.count : g.attributes.position.count;
+      const groups = g.groups.length ? g.groups : [{ start: 0, count: total, materialIndex: 0 }];
+      for (const gr of groups) {
+        const mat = Array.isArray(o.material) ? o.material[gr.materialIndex] : o.material;
+        if (skip(mat)) continue;
+        const end = Math.min(total, gr.start + gr.count);
+        const idx = new Uint32Array(end - gr.start);
+        for (let i = gr.start; i < end; i++) idx[i - gr.start] = g.index ? g.index.getX(i) : i;
+        const part = baked.clone(); // 位置などは同じ配列を共有し、三角形の並びだけ別にする
+        for (const k of Object.keys(baked.attributes)) part.setAttribute(k, baked.attributes[k]);
+        part.setIndex(new THREE.BufferAttribute(idx, 1));
+        add(part, mat);
+      }
+    });
+    if (seat.visible) {
+      seat.updateMatrixWorld(true);
+      seat.traverse((o) => { if (o.isMesh) add(o.geometry.clone().applyMatrix4(o.matrixWorld), o.material); });
+    }
+  }
+
+  function rtSetScene() {
+    const t = tracer();
+    const bg = backColor();
+    rtSky = rtSky || new GradientEquirectTexture(64);
+    rtSky.topColor.set(0xfdfcfa);
+    rtSky.bottomColor.copy(bg).multiplyScalar(0.55);
+    rtSky.update();
+    rtScene.background = bg;
+    rtScene.environment = rtSky;
+    rtScene.environmentIntensity = 0.9;
+    solidFloorMat.color.copy(bg);
+    rtFloor.visible = V.look !== 'silhouette';
+    rtBuild();
+    rtLight();
+    t._generator = new PathTracingSceneGenerator(); // 形を毎回まるごと組み直させる（内部の作りを使う：版を固定しているので可）
+    t.setScene(rtScene, camera);
+    rt.scene = false; rt.cam = false; rt.light = false;
+  }
+  function rtLight() {
+    rtSun.position.copy(sun.position);
+    rtSun.target.position.copy(sun.target.position);
+    rtSun.intensity = sun.intensity;
+    rtSun.updateMatrixWorld();
+    rtSun.target.updateMatrixWorld();
+  }
+
+  function renderRT() {
+    const t = rt.tracer;
+    updateProjection();
+    if (rt.scene) rtSetScene();
+    if (rt.cam) { t.updateCamera(); rt.cam = false; rt.light = true; }
+    if (rt.light) { rtLight(); t.updateLights(); rt.light = false; }
+    if (t.samples >= RT_MAX_SAMPLES && !V.dirty) return;
+    V.dirty = false;
+    t.renderSample();
+    drawOverlay();
+    const n = Math.floor(t.samples);
+    if (n !== rt.lastSamples) { rt.lastSamples = n; if (renderCb) renderCb({ quality: 'rt', samples: n, max: RT_MAX_SAMPLES }); }
+  }
+
+  /** 画質を替える */
+  function setQuality(q) {
+    const prev = V.quality;
+    V.quality = Figure.qualityOf(q);
+    const fine = V.quality !== 'fast';
+    renderer.toneMapping = fine ? THREE.NeutralToneMapping : THREE.NoToneMapping;
+    renderer.toneMappingExposure = 1;
+    sun.shadow.mapSize.set(fine ? 4096 : 2048, fine ? 4096 : 2048);
+    sun.shadow.radius = fine ? 3 : 1;
+    if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
+    hemi.intensity = fine ? 0.7 : 1.1;
+    shadowFloorMat.opacity = fine ? 0.24 : 0.18;
+    if (V.quality === 'rt') tracer();
+    if (V.quality === 'rt' && !rt.ok) setStatus('この PC ではレイトレーシングが使えないので「きれい」で表示します');
+    if (prev !== V.quality || !fine) { scene.environment = null; scene.background = null; }
+    applyLook();
+    rt.scene = true;
+    rt.lastSamples = -1;
+    if (renderCb) renderCb({ quality: V.quality, samples: 0, max: RT_MAX_SAMPLES, rtLook: V.quality === 'rt' && !rtUsable() });
+    V.dirty = true;
+  }
+
+  function drawOverlay() {
+    if (!structure.visible) return;
+    const ac = renderer.autoClear;
+    renderer.autoClear = false;
+    renderer.setRenderTarget(null);
+    renderer.clearDepth();
+    renderer.render(over, camera);
+    renderer.autoClear = ac;
+  }
+
+  function draw() {
+    updateProjection();
+    if (V.rig) V.rig.root.visible = V.visible;
+    seat.visible = V.visible && !!(Figure.POSE[V.pose] || {}).seat && !V.vpd;
+    if (V.quality === 'fast') {
+      scene.environment = null;
+      scene.background = null;
+      renderer.render(scene, camera);
+    } else {
+      // きれい（レイトレーシングを使えないときも）
+      scene.background = backColor();
+      scene.environment = envTexture();
+      scene.environmentIntensity = 0.55;
+      ensureComposer().render();
+    }
+    drawOverlay();
+  }
+
+  function resize() {
+    const { w, h } = size();
+    renderer.setSize(w, h, false);
+    if (composer) { composer.setSize(w, h); gtao.setSize(w, h); }
+    rt.cam = true;
+    V.dirty = true;
+  }
+  new ResizeObserver(resize).observe(canvas.parentElement);
+
+  let renderCb = null;
+  function loop() {
+    requestAnimationFrame(loop);
+    if (!V.active) return;
+    controls.update(); // なめらかに止まる動き（動いたら 'change' が来る）
+    if (rtRunning()) { renderRT(); return; }
+    if (!V.dirty) return;
+    V.dirty = false;
+    draw();
+  }
+  requestAnimationFrame(loop);
+
+  function setStatus(msg) {
+    if (!statusEl) return;
+    statusEl.textContent = msg;
+    statusEl.hidden = !msg;
+  }
+
+  setControls('standard');
+  V.center.set(0, 0.8, 0);
+  place(25, 8, 1);
+  V.framed = false;
+
+  // ---------- 外に見せる ----------
+  const api = {
+    ready: true,
+    /** 表示している・していない（していないときは描かない） */
+    setActive(on) {
+      V.active = !!on;
+      if (on) { resize(); V.dirty = true; }
+    },
+    /** モデルを替える（"study" / "uniform" か { key, path }）。読み込んだモデルの情報を返す */
+    async setModel(spec) { const info = await loadModel(spec); V.dirty = true; return info; },
+    /** VPD のポーズを読み込んで当てる。PMX・PMD のモデルでないときは false */
+    async loadVpd(path) {
+      const f = await invoke('allow_model', { path });
+      if (f.kind !== 'vpd') throw new Error('VPD のファイルではありません');
+      const res = await fetch(fileUrl(f.path));
+      if (!res.ok) throw new Error(`ファイルを読めませんでした（${res.status}）`);
+      const vpd = new MMDParser.Parser().parseVpd(decodeText(await res.arrayBuffer()), true);
+      if (!vpd || !Array.isArray(vpd.bones)) throw new Error('VPD として読めませんでした');
+      const ok = applyVpd(vpd);
+      if (!ok) V.vpd = null;
+      return { ok, name: f.name, bones: vpd.bones.length };
+    },
+    get canVpd() { return !!(V.rig && V.rig.poseVpd); },
+    get vpdActive() { return !!V.vpd; },
+    get info() { return V.rig ? V.rig.info : null; },
+    setPose(id, { jitter = 0 } = {}) {
+      const p = Figure.POSE[id] || Figure.POSE.stand;
+      applyPose(p.id, Figure.boneRotations(p, jitter));
+    },
+    /** 角度・レンズ・光。yaw か pitch か zoom を渡すと、体の中心を見る位置に置き直す */
+    setView(v) {
+      if (v.lens !== undefined) setLens(v.lens);
+      if (v.light !== undefined) { V.light = v.light; rt.light = true; }
+      if (v.lightHeight !== undefined) { V.lightHeight = Math.max(5, Math.min(85, v.lightHeight)); rt.light = true; }
+      if (v.yaw !== undefined || v.pitch !== undefined || v.zoom !== undefined) {
+        const a = V.framed ? angles() : { yaw: 25, pitch: 8 };
+        place(v.yaw ?? a.yaw, v.pitch ?? a.pitch, v.zoom ?? 1);
+      }
+      V.dirty = true;
+    },
+    /** 向きはそのままで全身が入るように戻す */
+    frameAll() { frameAll(); },
+    view,
+    setLook(kind) { V.look = ['color', 'clay', 'toon', 'silhouette'].includes(kind) ? kind : 'color'; applyLook(); if (renderCb) renderCb({ quality: V.quality, samples: 0, max: RT_MAX_SAMPLES, rtLook: V.quality === 'rt' && !rtUsable() }); },
+    setStructure(on) { V.structure = !!on; updateStructure(); V.dirty = true; },
+    setQuality,
+    setControls,
+    setOutline(on) { V.outline = !!on; V.dirty = true; },
+    /** 記憶で描くときに隠す */
+    setVisible(on) { V.visible = !!on; V.dirty = true; },
+    /** ドラッグで回せるか（ドリル中は回せない） */
+    setInteractive(on) { V.interactive = !!on; controls.enabled = !!on; canvas.classList.toggle('locked', !on); },
+    /** 角度が変わったとき（ドラッグなど） */
+    onChange(cb) { changeCb = cb; },
+    /** Alt＋ドラッグで光を変えたとき */
+    onLight(cb) { lightCb = cb; },
+    /** 描いたとき（レイトレーシングの進み具合） */
+    onRender(cb) { renderCb = cb; },
+    get pose() { return V.pose; },
+    get model() { return V.model; },
+    get quality() { return V.quality; },
+    get rtAvailable() { return rt.ok; },
+    /** テスト用 */
+    _bone(name) { const p = bonePos(name); return p ? [p.x, p.y, p.z] : null; },
+    _redraw() { V.dirty = true; },
+    _state() { return { quality: V.quality, controls: V.controls, look: V.look, rt: rtRunning(), samples: rt.tracer ? Math.floor(rt.tracer.samples) : 0, rtFailed: rt.failed, target: controls.target.toArray(), cam: camera.position.toArray(), buttons: { ...controls.mouseButtons } }; },
+  };
+  const handle = { texturesArrived() { V.dirty = true; rt.scene = true; } };
+  views.add(handle);
+  return api;
+}
+
+// ---------- 起動 ----------
+// お手本窓（#fig-canvas → window.Figure3D）とメイン窓のタブ（#m3d-canvas → window.Model3D）
+for (const [canvasId, statusId, name] of [['fig-canvas', 'fig-loading', 'Figure3D'], ['m3d-canvas', 'm3d-loading', 'Model3D']]) {
+  const canvas = document.getElementById(canvasId);
+  if (!canvas) continue;
+  window[name] = createFigureView({ canvas, statusEl: document.getElementById(statusId) });
+  window.dispatchEvent(new Event(`${name.toLowerCase()}-ready`));
+}

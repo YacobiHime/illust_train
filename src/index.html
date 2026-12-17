@@ -12,6 +12,7 @@
       <div class="brand">お絵描き<br>練習帳</div>
       <button class="tab active" data-tab="today">今日</button>
       <button class="tab" data-tab="lessons">レッスン</button>
+      <button class="tab" data-tab="model3d">3Dモデル</button>
       <button class="tab" data-tab="gallery">作品</button>
       <button class="tab" data-tab="check">チェック</button>
       <button class="tab" data-tab="history">記録</button>
@@ -112,6 +113,50 @@
           <span class="muted">終えた演習にチェックを入れると、ウォームアップの候補に加わります</span>
         </header>
         <div id="lesson-list"></div>
+      </section>
+
+      <!-- 3Dモデル -->
+      <section class="page" id="page-model3d">
+        <header class="page-head">
+          <h1>3Dモデル</h1>
+          <span class="muted">好きなポーズ・角度で見て描く。描きながら見るときやドリルは「お手本窓で開く」</span>
+        </header>
+        <div class="m3d-bar">
+          <select id="m3d-model" title="モデル"></select>
+          <button id="m3d-terms-btn" class="small ghost" hidden title="読み込んだモデルの利用条件・コメントを見る">条件</button>
+          <select id="m3d-pose" title="ポーズ"></select>
+          <select id="m3d-look" title="見せ方">
+            <option value="color">色つき</option>
+            <option value="clay">粘土（明暗）</option>
+            <option value="toon">影を2色で</option>
+            <option value="silhouette">シルエット</option>
+          </select>
+          <select id="m3d-lens" title="レンズ（小さいほどパースが強い）"></select>
+          <select id="m3d-quality" title="画質（レイトレーシングは光の跳ね返りまで計算する）"></select>
+          <select id="m3d-controls" title="マウスの操作方法"></select>
+        </div>
+        <div class="m3d-bar">
+          <label title="胸と腰の箱・腕と脚の円柱・頭の球を重ねる"><input type="checkbox" id="m3d-structure"> 箱と円柱</label>
+          <label title="アニメ調の輪郭線（きれい・レイトレーシング以外では出ません）"><input type="checkbox" id="m3d-outline"> 輪郭線</label>
+          <label class="m3d-range" title="光の向き（0 = カメラの後ろから、±180 = 逆光）">光の向き <input type="range" id="m3d-light" min="-180" max="180" step="5"></label>
+          <label class="m3d-range" title="光の高さ">高さ <input type="range" id="m3d-light-h" min="5" max="85" step="5"></label>
+          <button id="m3d-random" class="small" title="ポーズと角度をランダムに変える">ランダム</button>
+          <button id="m3d-front" class="small ghost" title="正面・目の高さに戻す">正面</button>
+          <button id="m3d-frame" class="small ghost" title="向きはそのままで全身が入るように戻す（F キー）">全身</button>
+          <span class="spacer"></span>
+          <button id="m3d-open-ref" class="small primary" title="SAI2 の上に重ねて置ける窓で開く。人体ドリルもここから">お手本窓で開く</button>
+        </div>
+        <div id="m3d-stage" class="m3d-stage">
+          <canvas id="m3d-canvas"></canvas>
+          <div id="m3d-loading" class="m3d-loading" hidden></div>
+          <div id="m3d-info" class="m3d-info"></div>
+          <div id="m3d-terms" class="m3d-terms" hidden>
+            <b>このモデルの利用条件</b>
+            <div id="m3d-terms-body" class="f-terms-body"></div>
+            <p class="m3d-terms-note">配布ページや同梱の readme（利用規約）で、絵の練習に使ってよいか、描いた絵を公開してよいかを確かめてください。アプリはモデルを読むだけで、書き換えたり、どこかへ送ったりしません。</p>
+            <div class="m3d-terms-foot"><button id="m3d-terms-cancel" class="small">一覧から外す</button><span class="spacer"></span><button id="m3d-terms-ok" class="small primary">確かめた</button></div>
+          </div>
+        </div>
       </section>
 
       <!-- 作品 -->
@@ -395,10 +440,13 @@
   <script src="demo.js"></script>
   <script src="headdrill.js"></script>
   <script src="figure.js"></script>
+  <script src="figure-lib.js"></script>
   <script src="backend.js"></script>
   <script src="inkcheck.js"></script>
   <script src="check.js"></script>
   <script src="fixedview.js"></script>
   <script src="main.js"></script>
+  <script src="model3d-tab.js"></script>
+  <script type="module" src="figure3d.js"></script>
 </body>
 </html>

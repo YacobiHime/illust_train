@@ -1,3 +1,5 @@
 three 0.171.0 (MIT)
 @pixiv/three-vrm 3.6.1 (MIT)
+three-gpu-pathtracer 0.0.23 (MIT)
+three-mesh-bvh 0.8.3 (MIT)
 作り直すときは tools/vendor-3d.mjs を使う

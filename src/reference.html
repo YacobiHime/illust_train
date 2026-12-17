@@ -139,6 +139,8 @@
       <label class="toggle" title="胸と腰の箱・腕と脚の円柱・頭の球を重ねる"><input type="checkbox" id="f-structure"> 箱と円柱</label>
       <button id="f-random" class="small" title="ポーズと角度をランダムに変える">ランダム</button>
       <button id="f-front" class="small ghost" title="正面・目の高さに戻す">正面</button>
+      <select id="f-quality" title="画質（レイトレーシングは光の跳ね返りまで計算する）"></select>
+      <select id="f-controls" title="マウスの操作方法"></select>
     </div>
     <div class="row sub" data-for="figure" data-tauri-drag-region>
       <b class="sub-title">ドリル</b>
@@ -281,6 +283,7 @@
   <script src="headdrill.js"></script>
   <script src="study.js"></script>
   <script src="figure.js"></script>
+  <script src="figure-lib.js"></script>
   <script src="reference.js"></script>
   <script src="figure-ui.js"></script>
   <script type="module" src="figure3d.js"></script>

@@ -97,3 +97,24 @@ test('まとめ：ポーズごとの数と点、多いずれ', () => {
   assert.deepStrictEqual(s.tags.map((t) => [t.id, t.n]), [['balance', 2], ['angle', 1]]);
   assert.strictEqual(Figure.summary(null).n, 0);
 });
+
+test('操作方法：どれもボタンの割り当てと説明があり、知らない名前は標準になる', () => {
+  const ACT = [null, 'rotate', 'pan', 'dolly'];
+  for (const [id, c] of Object.entries(Figure.CONTROLS)) {
+    for (const k of ['left', 'middle', 'right']) assert.ok(ACT.includes(c.buttons[k]), `${id}.${k}`);
+    assert.ok(Object.values(c.buttons).includes('rotate'), `${id} は回せる`);
+    assert.ok(c.help.length >= 2 && c.label);
+  }
+  assert.strictEqual(Figure.controlsOf('nope'), Figure.CONTROLS.standard);
+  assert.ok(Figure.controlsHelp('mmd')[0].startsWith('右ドラッグ'));
+  assert.ok(Figure.controlsHelp('pen').some((s) => s.includes('Ctrl')));
+});
+
+test('見方の設定は範囲にそろえる（壊れた値でも使える）', () => {
+  assert.deepStrictEqual(Figure.cleanViewSettings(null), { controls: 'standard', quality: 'fine', lightHeight: 45, outline: true });
+  assert.deepStrictEqual(Figure.cleanViewSettings({ controls: 'blender', quality: 'rt', lightHeight: 999, outline: false }),
+    { controls: 'blender', quality: 'rt', lightHeight: 85, outline: false });
+  assert.strictEqual(Figure.cleanViewSettings({ quality: 'ultra', lightHeight: 'x' }).quality, 'fine');
+  assert.strictEqual(Figure.cleanViewSettings({ lightHeight: 'x' }).lightHeight, 45);
+  assert.strictEqual(Figure.qualityOf('fast'), 'fast');
+});

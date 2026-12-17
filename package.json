@@ -6,7 +6,7 @@
     "tauri": "tauri",
     "dev": "tauri dev",
     "build": "tauri build",
-    "test": "node --test tests/guide.test.js tests/habit.test.js tests/study.test.js tests/inkcheck.test.js tests/fixed.test.js tests/headdrill.test.js tests/figure.test.js tests/plan.test.js tests/examples.test.js tests/demo.test.js"
+    "test": "node --test tests/guide.test.js tests/habit.test.js tests/study.test.js tests/inkcheck.test.js tests/fixed.test.js tests/headdrill.test.js tests/figure.test.js tests/figure-lib.test.js tests/plan.test.js tests/examples.test.js tests/demo.test.js"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2"

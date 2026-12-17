@@ -234,9 +234,61 @@ const Figure = (() => {
     return { n: list.length, good, poses, tags };
   }
 
+  // ---------- 3D の見方（操作方法・画質） ----------
+  // 操作方法。buttons はマウスのボタン（left / middle / right）に何を割り当てるか：
+  //   rotate（回す）・pan（動かす）・dolly（寄る）・null（何もしない）。
+  // どの方式でも、ホイールで寄る・Alt＋左ドラッグで光・ダブルクリックでそこを中心に・キーボードは同じ
+  const CONTROLS = {
+    standard: {
+      label: '標準（左で回す）',
+      buttons: { left: 'rotate', middle: 'dolly', right: 'pan' },
+      help: ['左ドラッグ：回す', '右ドラッグ（Shift＋左）：動かす', 'ホイール：寄る'],
+    },
+    pen: {
+      label: 'ペン・液タブ向け',
+      buttons: { left: 'rotate', middle: 'dolly', right: 'pan' },
+      ctrlDolly: true,
+      help: ['ペンでドラッグ：回す', 'Shift＋ドラッグ：動かす', 'Ctrl＋ドラッグ：寄る'],
+    },
+    mmd: {
+      label: 'MMD 式（右で回す）',
+      buttons: { left: null, middle: 'pan', right: 'rotate' },
+      help: ['右ドラッグ：回す', 'ホイールドラッグ：動かす', 'ホイール：寄る'],
+    },
+    blender: {
+      label: 'Blender 式（中ボタンで回す）',
+      buttons: { left: null, middle: 'rotate', right: null },
+      help: ['ホイールドラッグ：回す', 'Shift＋ホイールドラッグ：動かす', 'ホイール：寄る', 'テンキー 1・3・7：正面・横・上'],
+    },
+  };
+  const COMMON_HELP = ['Alt＋左ドラッグ：光', 'ダブルクリック：そこを中心に', 'F：全身に戻す'];
+  const controlsOf = (id) => CONTROLS[id] || CONTROLS.standard;
+  const controlsHelp = (id) => [...controlsOf(id).help, ...COMMON_HELP];
+
+  // 画質。fast は軽く、fine は環境光・陰（環境遮蔽）・輪郭線つき、rt はレイトレーシング（光の跳ね返りまで計算）
+  const QUALITY = {
+    fast: { label: '軽い', tip: '古いパソコンでも動く表示' },
+    fine: { label: 'きれい', tip: 'まわりからの光・物の間の陰・アニメ調の輪郭線をつける' },
+    rt: { label: 'レイトレーシング', tip: '光の跳ね返り・やわらかい影まで計算する。止めて見ると少しずつきれいになる（色つき・粘土のとき）' },
+  };
+  const qualityOf = (id) => (QUALITY[id] ? id : 'fine');
+
+  /** 自由に見るときの設定を正しい範囲にそろえる（保存した値が壊れていても使えるように） */
+  function cleanViewSettings(p) {
+    const s = p && typeof p === 'object' ? p : {};
+    const num = (v, lo, hi, d) => (Number.isFinite(Number(v)) ? Math.min(hi, Math.max(lo, Number(v))) : d);
+    return {
+      controls: CONTROLS[s.controls] ? s.controls : 'standard',
+      quality: qualityOf(s.quality),
+      lightHeight: num(s.lightHeight, 5, 85, 45),
+      outline: s.outline !== false,
+    };
+  }
+
   return {
-    POSES, POSE, LEVELS, LENSES, SCORES, TAGS, TAG, SHOWS, MEMORY_MS, MODELS,
+    POSES, POSE, LEVELS, LENSES, SCORES, TAGS, TAG, SHOWS, MEMORY_MS, MODELS, CONTROLS, QUALITY,
     mirror, boneRotations, lensFov, randomView, pickPose, describe, cleanTags, cleanRecord, summary,
+    controlsOf, controlsHelp, qualityOf, cleanViewSettings,
   };
 })();
 
