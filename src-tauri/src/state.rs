@@ -33,6 +33,8 @@ pub struct AppState {
     pub fixed_themes: Vec<FixedTheme>,
     /// 頭の角度ドリルの記録（古い順。headdrill.js）
     pub head_drills: Vec<HeadDrillRec>,
+    /// 人体（3D）ドリルの記録（古い順。figure.js）
+    pub figure_drills: Vec<FigureRec>,
 }
 
 impl Default for AppState {
@@ -49,6 +51,7 @@ impl Default for AppState {
             ink_checks: BTreeMap::new(),
             fixed_themes: Vec::new(),
             head_drills: Vec::new(),
+            figure_drills: Vec::new(),
         }
     }
 }
@@ -151,6 +154,8 @@ pub struct DayRecord {
     pub gestures: u32,
     /// 頭の角度ドリルで描いた数
     pub heads: u32,
+    /// 人体（3D）ドリルで描いたポーズの数
+    pub figures: u32,
     /// 決めた分数（既定2分）描いて「今日はOK」になった
     pub ok: bool,
     /// タイマーを動かして描いた秒数
@@ -177,7 +182,7 @@ impl DayRecord {
     /// 描いたと数える日（チェック・ジェスチャー・決めた分数のどれか）。main.js の Habit.practiced と同じ
     pub fn practiced(&self) -> bool {
         let c = &self.checks;
-        c.warmup || c.drill || c.free || c.memo || self.gestures > 0 || self.heads > 0 || self.ok
+        c.warmup || c.drill || c.free || c.memo || self.gestures > 0 || self.heads > 0 || self.figures > 0 || self.ok
     }
 
     /// その日はもうお知らせしなくてよい（描いた・休み券・今日は休む）
@@ -223,6 +228,33 @@ pub struct HeadDrillRec {
     /// 自分で付けた点 2＝合っていた / 1＝少しずれた / 0＝大きくずれた
     pub score: u8,
     /// ずれの種類（headdrill.js の TAGS の id）
+    pub tags: Vec<String>,
+}
+
+/// 人体（3D）ドリルの1回分
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct FigureRec {
+    /// "YYYY-MM-DD"
+    pub date: String,
+    /// ポーズ（figure.js の POSES の id）
+    pub pose: String,
+    /// 見た角度（度）。yaw 0＝正面・90＝モデルの左側、pitch＋＝見下ろす
+    pub yaw: i32,
+    pub pitch: i32,
+    /// レンズ（35mm 判の焦点距離 mm）
+    pub lens: u32,
+    /// 難しさ "easy" / "normal" / "hard"
+    pub level: String,
+    /// お題の見せ方 "look" / "memory"
+    pub show: String,
+    /// モデル "study"（素体）/ "uniform"（制服）
+    pub model: String,
+    /// 描く時間（秒）
+    pub sec: u32,
+    /// 自分で付けた点 2＝合っていた / 1＝少しずれた / 0＝大きくずれた
+    pub score: u8,
+    /// ずれの種類（figure.js の TAGS の id）
     pub tags: Vec<String>,
 }
 
@@ -465,6 +497,8 @@ mod tests {
         assert!(d.practiced());
         let d = DayRecord { heads: 2, ..Default::default() };
         assert!(d.practiced());
+        let d = DayRecord { figures: 1, ..Default::default() };
+        assert!(d.practiced());
     }
 
     #[test]
@@ -568,6 +602,35 @@ mod tests {
         assert_eq!(back.head_drills[0].yaw, -40);
         assert_eq!(back.head_drills[0].tags, vec!["turn-less".to_string()]);
         assert_eq!(back.days["2026-12-13"].heads, 3);
+    }
+
+    #[test]
+    fn figure_drills_roundtrip() {
+        let d = temp_dir("figures");
+        let mut s = AppState::default();
+        s.figure_drills.push(FigureRec {
+            date: "2026-12-17".into(),
+            pose: "walk".into(),
+            yaw: 135,
+            pitch: -20,
+            lens: 35,
+            level: "normal".into(),
+            show: "memory".into(),
+            model: "uniform".into(),
+            sec: 120,
+            score: 2,
+            tags: vec!["balance".into()],
+        });
+        s.days.entry("2026-12-17".into()).or_default().figures = 2;
+        save_to(&d, &s).unwrap();
+        let back = load_from(&d).unwrap();
+        assert_eq!(back.figure_drills[0].pose, "walk");
+        assert_eq!(back.figure_drills[0].lens, 35);
+        assert_eq!(back.days["2026-12-17"].figures, 2);
+        // 人体ドリルが無かった版の記録も読める
+        let old: AppState = serde_json::from_str(r#"{"version":1,"days":{"2026-12-01":{"heads":1}}}"#).unwrap();
+        assert!(old.figure_drills.is_empty());
+        assert_eq!(old.days["2026-12-01"].figures, 0);
     }
 
     #[test]

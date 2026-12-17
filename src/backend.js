@@ -92,6 +92,7 @@ const Backend = (() => {
       onStudyRecord: (cb) => T.event.listen('study:record', (e) => cb(e.payload || {})),
       /** お手本窓の頭の角度ドリルで、1つ答え合わせした */
       onHeadDrill: (cb) => T.event.listen('headdrill:record', (e) => cb(e.payload || {})),
+      onFigureDrill: (cb) => T.event.listen('figure:record', (e) => cb(e.payload || {})),
       /** お手本窓に知らせる（記録した結果など） */
       notifyReference: (event, payload) => T.event.emitTo('reference', event, payload),
       /** 1つの画像ファイルを表示できるようにする（記憶で描く原画の小さな絵） */
@@ -154,6 +155,7 @@ const Backend = (() => {
     onGestureFinished: async () => {},
     onStudyRecord: async () => {},
     onHeadDrill: async () => {},
+    onFigureDrill: async () => {},
     notifyReference: async () => {},
     allowFile: async () => { throw new Error('アプリ版でだけ表示できます'); },
     readImage: async () => { throw new Error('ブラウザでは「画像を開く」で選んでください'); },

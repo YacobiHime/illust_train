@@ -52,6 +52,7 @@ const defaultState = () => ({
   ink_checks: {},
   fixed_themes: [],
   head_drills: [],
+  figure_drills: [],
 });
 
 function normalize(s) {
@@ -68,6 +69,7 @@ function normalize(s) {
     ink_checks: s.ink_checks && typeof s.ink_checks === 'object' && !Array.isArray(s.ink_checks) ? s.ink_checks : {},
     fixed_themes: Array.isArray(s.fixed_themes) ? s.fixed_themes : [],
     head_drills: Array.isArray(s.head_drills) ? s.head_drills : [],
+    figure_drills: Array.isArray(s.figure_drills) ? s.figure_drills : [],
   };
   // 模写用フォルダ：前の1つだけの設定（copy_dir・copy_group）を、いくつでもの形に移す
   const cf = Study.copyFolders(out.settings);
@@ -93,7 +95,7 @@ function dayRecord(key) {
   if (!S.days[key]) {
     S.days[key] = {
       checks: { warmup: false, drill: false, free: false, memo: false }, memo: '', warmup_picks: [], sessions: 0,
-      gestures: 0, heads: 0, ok: false, draw_sec: 0, rest: false, quiet: false, mood_before: 0, mood_after: 0, next: '',
+      gestures: 0, heads: 0, figures: 0, ok: false, draw_sec: 0, rest: false, quiet: false, mood_before: 0, mood_after: 0, next: '',
       copy_offer: [], copy_rerolls: 0, copy_pick: '',
     };
   }
@@ -876,6 +878,7 @@ function renderGestureToday() {
   const parts = [];
   if (d.gestures) parts.push(`ジェスチャー：${d.gestures}枚`);
   if (d.heads) parts.push(`頭の角度ドリル：${d.heads}こ`);
+  if (d.figures) parts.push(`人体ドリル：${d.figures}ポーズ`);
   $('#gesture-today').textContent = parts.length ? `今日の${parts.join('　')}` : '';
 }
 
@@ -1478,6 +1481,7 @@ function renderWeek() {
     ['線・楕円のチェック', s.inkChecks ? `${s.inkChecks}枚` : ''],
     ['ジェスチャー', s.gestures ? `${s.gestures}枚` : ''],
     ['頭の角度ドリル', s.heads ? `${s.heads}こ` : ''],
+    ['人体ドリル', s.figures ? `${s.figures}ポーズ` : ''],
     ['メニューを最後まで', s.sessions ? `${s.sessions}回` : ''],
   ].filter(([, v]) => v);
   $('#week-summary').innerHTML = `
@@ -1503,6 +1507,7 @@ function renderHistory() {
     ['250ボックス', `${S.box_count}個`],
     ['ジェスチャー', `${gestures}枚`],
     ['頭の角度ドリル', `${S.head_drills.length}こ`],
+    ['人体ドリル', `${S.figure_drills.length}ポーズ`],
   ].map(([k, v]) => `<div class="stat"><div class="stat-v">${v}</div><div class="stat-k">${k}</div></div>`).join('');
 
   // 16週間ぶんのカレンダー（列＝週（月曜はじまり）、行＝曜日）。目標を達成した週には印を付ける
@@ -1519,13 +1524,14 @@ function renderHistory() {
       if (k > todayKey) { cells += '<i class="future"></i>'; continue; }
       const rec = S.days[k];
       const checks = rec ? Object.values(rec.checks || {}).filter(Boolean).length : 0;
-      const n = Math.max(checks, rec && (rec.gestures || rec.heads || rec.ok) ? 1 : 0);
+      const n = Math.max(checks, rec && (rec.gestures || rec.heads || rec.figures || rec.ok) ? 1 : 0);
       const rest = Habit.rested(rec);
       const parts = [jpDate(k)];
       if (checks) parts.push(`チェック${checks}個`);
       if (rec && rec.draw_sec) parts.push(`タイマー${Math.round(rec.draw_sec / 60)}分`);
       if (rec && rec.gestures) parts.push(`ジェスチャー${rec.gestures}枚`);
       if (rec && rec.heads) parts.push(`頭の角度ドリル${rec.heads}こ`);
+      if (rec && rec.figures) parts.push(`人体ドリル${rec.figures}ポーズ`);
       if (rest) parts.push('休み券');
       if (rec && rec.mood_before && rec.mood_after) parts.push(`気分 ${rec.mood_before}→${rec.mood_after}`);
       const tip = parts.join('　') + (rec && rec.memo ? '\n' + rec.memo : '');
@@ -1539,6 +1545,7 @@ function renderHistory() {
   renderMistakes();
   renderStudyList();
   renderHeadDrill();
+  renderFigureDrill();
   Check.renderTrend();
 
   const memos = Object.entries(S.days).filter(([, d]) => d.memo).sort((a, b) => (a[0] < b[0] ? 1 : -1));
@@ -1837,6 +1844,38 @@ function onHeadDrill(p) {
   renderStreak();
   renderStart();
   if ($('#page-history').classList.contains('active')) renderHistory();
+}
+
+/** お手本窓の人体ドリルで、1つ答え合わせした（'figure:record' で届く） */
+function onFigureDrill(p) {
+  const r = Figure.cleanRecord(p, todayKey);
+  if (!r) return;
+  S.figure_drills.push(r);
+  if (S.figure_drills.length > 5000) S.figure_drills.splice(0, S.figure_drills.length - 5000);
+  const d = today();
+  d.figures = (d.figures || 0) + 1;
+  save();
+  renderGestureToday();
+  renderStreak();
+  renderStart();
+  if ($('#page-history').classList.contains('active')) renderHistory();
+}
+
+/** 記録の画面：人体ドリルのポーズごとの数と点・多いずれ */
+function renderFigureDrill() {
+  const el = $('#figure-stats');
+  if (!el) return;
+  const all = S.figure_drills;
+  if (!all.length) {
+    el.innerHTML = '<p class="muted">お手本窓の「人体」→「ドリル」で描いて答え合わせすると、ポーズごとの点がここに並びます。</p>';
+    return;
+  }
+  const s = Figure.summary(all.slice(-300));
+  const pct = (avg) => `${Math.round((avg / 2) * 100)}%`;
+  const rows = s.poses.map((p) => `<tr><th>${esc(p.label)}</th><td>${p.n}回</td><td><span class="fg-bar"><i style="width:${Math.round((p.avg / 2) * 100)}%"></i></span> ${pct(p.avg)}</td></tr>`).join('');
+  const tags = s.tags.slice(0, 3).map((t) => `<li><b>${esc(t.label)}</b>（${t.n}回）：${esc(t.tip)}</li>`).join('');
+  el.innerHTML = `<p class="note">ぜんぶで${all.length}ポーズ。点は「合っていた」を100%、「少しずれた」を50%として、最近の300ポーズで出しています。</p>
+    <table class="fg-table">${rows}</table>${tags ? `<h3>多いずれ</h3><ul class="hd-tips">${tags}</ul>` : ''}`;
 }
 
 /** 記録の画面：頭の角度ドリルの向きごとの点・苦手な向き・多いずれ */
@@ -2223,6 +2262,7 @@ async function init() {
   Backend.onGestureFinished(onGestureFinished).catch(() => {});
   Backend.onStudyRecord(onStudyRecord).catch(() => {});
   Backend.onHeadDrill(onHeadDrill).catch(() => {});
+  Backend.onFigureDrill(onFigureDrill).catch(() => {});
   Backend.getClickThrough().then(applyRefThrough).catch(() => {});
   Backend.shortcutStatus().then((msg) => {
     if (!msg) return;

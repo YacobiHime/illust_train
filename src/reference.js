@@ -11,7 +11,7 @@ const IN_TAURI = !!(TAURI && TAURI.core);
 const win = () => TAURI.window.getCurrentWindow();
 const invoke = (cmd, args) => TAURI.core.invoke(cmd, args);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const MODES = ['image', 'memory', 'gesture', 'guide', 'drill'];
+const MODES = ['image', 'memory', 'gesture', 'guide', 'drill', 'figure'];
 
 function toast(msg) {
   const el = $('#toast');
@@ -36,6 +36,8 @@ const DEFAULTS = {
   guide: { type: 'head', yaw: 0, pitch: 0, roll: 0, persp: 30, w: 100, h: 100, d: 100, hidden: true, color: '#e0463a', ox: 0, oy: 0, size: 1 },
   // 頭の角度ドリル（ox・oy・size … 答え合わせのガイドの位置と大きさ。描く位置は毎回だいたい同じなので覚えておく）
   drill: { level: 'normal', show: 'figure', sec: 60, count: 5, ox: 0, oy: 0, size: 1, fold: false },
+  // 人体（3D）。yaw・pitch・lens・light … 自由に見るときの角度とレンズと光の向き
+  figure: { model: 'study', pose: 'stand', look: 'color', structure: false, yaw: 25, pitch: 8, lens: 50, light: -40, level: 'normal', show: 'look', sec: 120, count: 3, fold: false, introSeen: false },
   win: null, // { x, y, w, h }
 };
 function loadPrefs() {
@@ -47,6 +49,7 @@ function loadPrefs() {
       memory: { ...DEFAULTS.memory, ...(p.memory || {}) },
       guide: { ...DEFAULTS.guide, ...(p.guide || {}) },
       drill: { ...DEFAULTS.drill, ...(p.drill || {}) },
+      figure: { ...DEFAULTS.figure, ...(p.figure || {}) },
     };
   } catch (_) {
     return structuredClone(DEFAULTS);
@@ -269,6 +272,7 @@ function setMode(mode, force = false) {
   }
   if (mode === 'guide') renderGuide();
   if (mode === 'drill') renderDrill();
+  if (typeof FigureUI !== 'undefined') FigureUI.onMode(mode);
   renderMemory();
   renderFocus();
   measureBar();
@@ -296,6 +300,7 @@ function applyThrough(on) {
   measureBar();
   if (M.phase === 'draw' || M.phase === 'compare') renderMemory();
   if (document.body.dataset.mode === 'drill') renderDrill();
+  if (document.body.dataset.mode === 'figure' && typeof FigureUI !== 'undefined') FigureUI.render();
 }
 async function setThrough(on) {
   if (!IN_TAURI) { applyThrough(on); return; }

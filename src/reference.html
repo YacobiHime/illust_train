@@ -16,6 +16,7 @@
         <button data-mode="gesture" class="mode">ジェスチャー</button>
         <button data-mode="guide" class="mode">ガイド</button>
         <button data-mode="drill" class="mode" title="ランダムな向きの頭を描いて、ガイドを重ねて答え合わせ">頭ドリル</button>
+        <button data-mode="figure" class="mode" title="3Dモデルを好きな角度・ポーズで見て描く。ランダムなお題のドリルも">人体</button>
       </div>
       <div class="spacer" data-tauri-drag-region></div>
       <label class="toggle" title="背景を透明にして、下のSAI2が見えるようにする"><input type="checkbox" id="overlay"> 重ねる</label>
@@ -120,6 +121,45 @@
       <span id="d-status" class="muted"></span>
     </div>
 
+    <!-- 人体（3D） -->
+    <div class="row sub" data-for="figure" data-tauri-drag-region>
+      <select id="f-model" title="モデル">
+        <option value="study">素体</option>
+        <option value="uniform">制服</option>
+      </select>
+      <select id="f-pose" title="ポーズ"></select>
+      <select id="f-look" title="見せ方">
+        <option value="color">色つき</option>
+        <option value="clay">粘土（明暗）</option>
+        <option value="toon">影を2色で</option>
+        <option value="silhouette">シルエット</option>
+      </select>
+      <select id="f-lens" title="レンズ（小さいほどパースが強い）"></select>
+      <label class="toggle" title="胸と腰の箱・腕と脚の円柱・頭の球を重ねる"><input type="checkbox" id="f-structure"> 箱と円柱</label>
+      <button id="f-random" class="small" title="ポーズと角度をランダムに変える">ランダム</button>
+      <button id="f-front" class="small ghost" title="正面・目の高さに戻す">正面</button>
+    </div>
+    <div class="row sub" data-for="figure" data-tauri-drag-region>
+      <b class="sub-title">ドリル</b>
+      <select id="f-level" title="角度の範囲"></select>
+      <select id="f-show" title="お題の見せ方"></select>
+      <label>1つ <select id="f-sec">
+        <option value="60">1分</option>
+        <option value="120">2分</option>
+        <option value="180">3分</option>
+        <option value="300">5分</option>
+        <option value="600">10分</option>
+      </select></label>
+      <label><select id="f-count">
+        <option value="1">1ポーズ</option>
+        <option value="3">3ポーズ</option>
+        <option value="5">5ポーズ</option>
+      </select></label>
+      <button id="f-start" class="small primary">開始</button>
+      <button id="f-stop" class="small ghost" hidden>やめる</button>
+      <span id="f-status" class="muted"></span>
+    </div>
+
     <!-- ガイド -->
     <div class="row sub" data-for="guide" data-tauri-drag-region>
       <select id="gd-type">
@@ -176,6 +216,33 @@
     </div>
     <div id="d-done" class="g-done" hidden></div>
 
+    <!-- 人体（3D）：表示・お題・答え合わせ・おわり -->
+    <div id="fig-wrap" class="fig-wrap">
+      <canvas id="fig-canvas"></canvas>
+      <div id="fig-loading" class="fig-loading" hidden></div>
+    </div>
+    <div id="f-info" class="f-info" hidden></div>
+    <div id="f-intro" class="d-intro f-intro" hidden>
+      <button id="f-intro-close" class="icon f-intro-close" title="閉じる">×</button>
+      <b>人体ドリル</b>
+      <p>ランダムなポーズと角度のモデルを、決めた時間で描きます。時間になったら、胸と腰の箱・腕と脚の円柱を重ねたモデルが出るので、描いた絵と見比べて答え合わせをします。</p>
+      <p class="muted">「記憶で描く」にすると、10秒だけ見て、隠れてから描きます。</p>
+    </div>
+    <div id="f-prompt" class="d-prompt f-prompt" hidden>
+      <div id="f-words" class="d-words"></div>
+      <div class="d-ctl"><span id="f-time" class="d-time"></span><button id="f-drawn" class="small primary">描けた</button></div>
+    </div>
+    <div id="f-check" class="rec-panel d-check" hidden>
+      <div class="rec-head"><b>答え合わせ</b><span id="f-check-words" class="d-check-words"></span><span class="d-spacer"></span><button id="f-fold" class="small ghost" title="パネルを小さくして、モデルを見やすくする">たたむ</button></div>
+      <div id="f-pose-tip" class="rec-info d-more"></div>
+      <div class="rec-recall"><span class="rec-q">どうだった？</span><span id="f-scores"></span></div>
+      <div class="rec-q d-more">ずれていたところ <span class="muted">（いくつでも）</span></div>
+      <div id="f-tags" class="d-tags d-more"></div>
+      <div id="f-tip" class="d-tip d-more"></div>
+      <div class="rec-foot"><span id="f-msg" class="muted"></span><button id="f-next" class="primary">次へ</button></div>
+    </div>
+    <div id="f-done" class="g-done" hidden></div>
+
     <!-- ずれの記録 -->
     <div id="rec-panel" class="rec-panel" hidden>
       <div class="rec-head">
@@ -206,6 +273,9 @@
   <script src="guide.js"></script>
   <script src="headdrill.js"></script>
   <script src="study.js"></script>
+  <script src="figure.js"></script>
   <script src="reference.js"></script>
+  <script src="figure-ui.js"></script>
+  <script type="module" src="figure3d.js"></script>
 </body>
 </html>

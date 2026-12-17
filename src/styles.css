@@ -651,3 +651,10 @@ body.in-session .now-body.no-fig { grid-template-columns: 1fr; }
 .wk-today { font-weight: 700; fill: var(--accent); }
 .wk-legend { font-size: 12px; margin: 0 0 8px; }
 .wk-did { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 13px; }
+
+/* 人体ドリル（3D）の記録 */
+.fg-table { border-collapse: collapse; font-size: 13px; margin-top: 4px; }
+.fg-table th { text-align: left; font-weight: normal; padding: 2px 12px 2px 0; white-space: nowrap; }
+.fg-table td { padding: 2px 10px 2px 0; white-space: nowrap; }
+.fg-bar { display: inline-block; width: 90px; height: 8px; border-radius: 4px; background: #e6e3dc; vertical-align: middle; overflow: hidden; }
+.fg-bar i { display: block; height: 100%; border-radius: 4px; background: #2f5f9e; }

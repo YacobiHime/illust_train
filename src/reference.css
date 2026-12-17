@@ -22,7 +22,8 @@ body[data-mode="image"] .row.sub[data-for="image"],
 body[data-mode="gesture"] .row.sub[data-for="gesture"],
 body[data-mode="guide"] .row.sub[data-for="guide"],
 body[data-mode="memory"] .row.sub[data-for="memory"],
-body[data-mode="drill"] .row.sub[data-for="drill"] { display: flex; }
+body[data-mode="drill"] .row.sub[data-for="drill"],
+body[data-mode="figure"] .row.sub[data-for="figure"] { display: flex; }
 .spacer { flex: 1; min-width: 12px; align-self: stretch; }
 .modes { display: flex; gap: 2px; }
 button { font: inherit; cursor: pointer; border: 1px solid #4a4d56; background: #3a3d45; color: #eee; border-radius: 6px; padding: 3px 10px; }
@@ -151,3 +152,19 @@ body.through #d-drawn { display: none; }
 .d-sum { max-width: 360px; margin: 0; padding-left: 1.2em; text-align: left; font-size: 13px; line-height: 1.6; }
 .g-done .d-sum b { font-size: inherit; }
 .d-sum li { margin: 2px 0; }
+
+/* ---------- 人体（3D） ---------- */
+.fig-wrap { position: absolute; inset: 0; display: none; }
+body[data-mode="figure"] .fig-wrap { display: block; }
+body[data-mode="figure"] #view, body[data-mode="figure"] #grid-svg, body[data-mode="figure"] #empty, body[data-mode="figure"] #guide-svg { display: none; }
+body[data-mode="figure"] #stage { cursor: default; }
+#fig-canvas { display: block; width: 100%; height: 100%; cursor: grab; touch-action: none; }
+#fig-canvas:active { cursor: grabbing; }
+#fig-canvas.locked { cursor: default; }
+.fig-loading { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: #777; font-size: 14px; pointer-events: none; }
+.f-info { position: absolute; left: 8px; bottom: 8px; padding: 4px 8px; border-radius: 6px; background: rgba(43, 45, 51, .78); color: #eee; font-size: 12px; line-height: 1.5; pointer-events: none; max-width: calc(100% - 16px); }
+body.through .f-info { display: none; }
+.sub-title { color: #bbb; font-size: 12px; font-weight: normal; }
+.f-intro { top: auto; bottom: 56px; position: absolute; }
+.f-intro-close { float: right; }
+body.through #f-drawn { display: none; }

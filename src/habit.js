@@ -30,7 +30,7 @@ const Habit = (() => {
 
   /** 描いたと数える日：チェック・ジェスチャー・頭の角度ドリル・決めた分数（2分）のどれか。state.rs の practiced と同じ */
   function practiced(rec) {
-    return !!rec && (Object.values(rec.checks || {}).some(Boolean) || (rec.gestures || 0) > 0 || (rec.heads || 0) > 0 || !!rec.ok);
+    return !!rec && (Object.values(rec.checks || {}).some(Boolean) || (rec.gestures || 0) > 0 || (rec.heads || 0) > 0 || (rec.figures || 0) > 0 || !!rec.ok);
   }
   /** 休み券を使った日。その日に結局描いたら、券は使わなかったことにする */
   function rested(rec) {
@@ -172,6 +172,7 @@ const Habit = (() => {
       inkChecks: Object.values(extra.inkChecks || {}).filter((c) => c && inWeek(c.date)).length,
       gestures: sum(keys, (k) => Number((days[k] || {}).gestures) || 0),
       heads: sum(keys, (k) => Number((days[k] || {}).heads) || 0),
+      figures: sum(keys, (k) => Number((days[k] || {}).figures) || 0),
       sessions: sum(keys, (k) => Number((days[k] || {}).sessions) || 0),
     };
   }

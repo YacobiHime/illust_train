@@ -14,7 +14,7 @@ use tauri::{
 };
 
 pub const LABEL: &str = "reference";
-const MODES: &[&str] = &["image", "memory", "gesture", "guide", "drill"];
+const MODES: &[&str] = &["image", "memory", "gesture", "guide", "drill", "figure"];
 
 /// 透過中か。窓が閉じたら false に戻す。
 #[derive(Default)]
@@ -63,7 +63,7 @@ fn on_some_monitor(app: &AppHandle, g: &Geometry) -> bool {
 #[derive(Deserialize, Serialize, Debug, Clone, Default)]
 #[serde(default)]
 pub struct OpenRequest {
-    /// "image" / "memory" / "gesture" / "guide" / "drill"（頭の角度ドリル）
+    /// "image" / "memory" / "gesture" / "guide" / "drill"（頭の角度ドリル）/ "figure"（人体・3D）
     pub mode: Option<String>,
     /// ガイドの種類 "head" / "box"
     pub guide: Option<String>,

@@ -24,6 +24,7 @@ test('描いた日：チェック・ジェスチャー・2分のどれか。休�
   assert.ok(!H.practiced({ checks: {}, memo: '', warmup_picks: ['a'] }));
   assert.ok(H.practiced({ checks: { memo: true } }));
   assert.ok(H.practiced({ checks: {}, heads: 2 }), "頭の角度ドリルを描いた日も数える");
+  assert.ok(H.practiced({ checks: {}, figures: 1 }), "人体ドリルを描いた日も数える");
   assert.ok(H.practiced({ checks: {}, gestures: 2 }));
   assert.ok(H.practiced({ checks: {}, ok: true }));
   assert.ok(H.rested(rest()));
@@ -128,7 +129,7 @@ test('次に描く1枚：今日より前でいちばん新しいもの', () => {
 test('1週間のまとめ', () => {
   const days = {
     '2026-12-14': { draw_sec: 1800, checks: { warmup: true, drill: true }, sessions: 1, gestures: 5 },
-    '2026-12-16': { draw_sec: 610, checks: { free: true }, heads: 3 },
+    '2026-12-16': { draw_sec: 610, checks: { free: true }, heads: 3, figures: 2 },
     '2026-12-09': { draw_sec: 1200, checks: { warmup: true } }, // 先週
     '2026-12-21': { draw_sec: 999 }, // 次の週
   };
@@ -150,4 +151,5 @@ test('1週間のまとめ', () => {
   assert.strictEqual(s.artTotal, 3);
   assert.deepStrictEqual(s.art, { warmup: 0, drill: 1, free: 1, copy: 0, other: 1 });
   assert.deepStrictEqual([s.copies, s.memories, s.inkChecks, s.gestures, s.heads, s.sessions], [1, 1, 1, 5, 3, 1]);
+  assert.strictEqual(s.figures, 2);
 });
