@@ -3,6 +3,7 @@
 
 mod artworks;
 mod habit;
+mod model3d;
 mod reference;
 mod psd;
 mod sai2;
@@ -119,6 +120,14 @@ fn shortcut_status(app: AppHandle) -> Option<String> {
 #[tauri::command]
 async fn allow_asset_file(app: AppHandle, path: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || reference::allow_image_file(&app, &path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// 人体（3D）：自分で用意したモデル・ポーズを、お手本窓で読めるようにする
+#[tauri::command]
+async fn allow_model(app: AppHandle, path: String) -> Result<model3d::ModelFile, String> {
+    tauri::async_runtime::spawn_blocking(move || model3d::allow(&app, &path))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -304,6 +313,7 @@ fn main() {
             set_watch_dir,
             scan_artworks,
             open_reference,
+            allow_model,
             take_pending_open,
             set_click_through,
             get_click_through,

@@ -29,12 +29,15 @@ const FILES = [
   ['three/examples/jsm/shaders/MMDToonShader.js', 'MMDToonShader.js'],
   ['three/examples/jsm/loaders/TGALoader.js', 'TGALoader.js'],
   ['three/examples/jsm/libs/mmdparser.module.js', 'mmdparser.module.js'],
+  ['three/examples/jsm/animation/MMDAnimationHelper.js', 'MMDAnimationHelper.js'],
+  ['three/examples/jsm/animation/CCDIKSolver.js', 'CCDIKSolver.js'],
+  ['three/examples/jsm/animation/MMDPhysics.js', 'MMDPhysics.js'],
   ['@pixiv/three-vrm/lib/three-vrm.module.min.js', 'three-vrm.module.min.js'],
 ];
 
 const fix = (src) => src
   .replace(/from\s*(['"])three\1/g, "from './three.module.min.js'")
-  .replace(/from\s*(['"])\.\.\/(?:utils|shaders|loaders|libs)\/([\w.]+)\1/g, "from './$2'");
+  .replace(/from\s*(['"])\.\.\/(?:utils|shaders|loaders|libs|animation)\/([\w.]+)\1/g, "from './$2'");
 
 for (const [from, to] of FILES) {
   const src = fs.readFileSync(path.join(nm, from), 'utf8');

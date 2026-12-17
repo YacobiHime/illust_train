@@ -187,7 +187,7 @@ const Figure = (() => {
   const TAG = Object.fromEntries(TAGS.map((t) => [t.id, t]));
   const SHOWS = { look: '見ながら描く', memory: '10秒見て、記憶で描く' };
   const MEMORY_MS = 10000;
-  const MODELS = { study: '素体', uniform: '制服' };
+  const MODELS = { study: '素体', uniform: '制服', custom: '読み込んだモデル' };
 
   const cleanTags = (tags) => [...new Set((Array.isArray(tags) ? tags : []).filter((t) => TAG[t]))];
 

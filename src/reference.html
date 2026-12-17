@@ -127,6 +127,7 @@
         <option value="study">素体</option>
         <option value="uniform">制服</option>
       </select>
+      <button id="f-terms-btn" class="small ghost" hidden title="読み込んだモデルの利用条件・コメントを見る">条件</button>
       <select id="f-pose" title="ポーズ"></select>
       <select id="f-look" title="見せ方">
         <option value="color">色つき</option>
@@ -242,6 +243,12 @@
       <div class="rec-foot"><span id="f-msg" class="muted"></span><button id="f-next" class="primary">次へ</button></div>
     </div>
     <div id="f-done" class="g-done" hidden></div>
+    <div id="f-terms" class="rec-panel f-terms" hidden>
+      <div class="rec-head"><b>このモデルの利用条件</b></div>
+      <div id="f-terms-body" class="f-terms-body"></div>
+      <p class="f-terms-note">配布ページや同梱の readme（利用規約）で、絵の練習に使ってよいか、描いた絵を公開してよいかを確かめてください。アプリはモデルを読むだけで、書き換えたり、どこかへ送ったりしません。</p>
+      <div class="rec-foot"><button id="f-terms-cancel">一覧から外す</button><span class="spacer"></span><button id="f-terms-ok" class="primary">確かめた</button></div>
+    </div>
 
     <!-- ずれの記録 -->
     <div id="rec-panel" class="rec-panel" hidden>

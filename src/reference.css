@@ -25,7 +25,7 @@ body[data-mode="memory"] .row.sub[data-for="memory"],
 body[data-mode="drill"] .row.sub[data-for="drill"],
 body[data-mode="figure"] .row.sub[data-for="figure"] { display: flex; }
 .spacer { flex: 1; min-width: 12px; align-self: stretch; }
-.modes { display: flex; gap: 2px; }
+.modes { display: flex; flex-wrap: wrap; gap: 2px; } /* 窓が狭くても、後ろのモード（人体など）が隠れないように折り返す */
 button { font: inherit; cursor: pointer; border: 1px solid #4a4d56; background: #3a3d45; color: #eee; border-radius: 6px; padding: 3px 10px; }
 button:hover { background: #474b55; }
 button.mode.active { background: var(--accent); border-color: var(--accent); color: #fff; }
@@ -168,3 +168,11 @@ body.through .f-info { display: none; }
 .f-intro { top: auto; bottom: 56px; position: absolute; }
 .f-intro-close { float: right; }
 body.through #f-drawn { display: none; }
+.f-terms { left: 8px; right: 8px; top: 8px; bottom: auto; width: auto; max-width: 460px; margin: 0 auto; max-height: calc(100% - 16px); overflow-y: auto; }
+.f-terms-body { font-size: 12px; margin: 6px 0; }
+.f-terms-table { border-collapse: collapse; width: 100%; }
+.f-terms-table th { text-align: left; font-weight: normal; color: #bbb; padding: 2px 8px 2px 0; vertical-align: top; white-space: nowrap; }
+.f-terms-table td { padding: 2px 0; word-break: break-all; }
+.f-comment { margin: 0; white-space: pre-wrap; font: inherit; max-height: 180px; overflow-y: auto; user-select: text; }
+.f-url { user-select: text; }
+.f-terms-note { font-size: 12px; line-height: 1.6; color: #f0c27a; margin: 6px 0; }

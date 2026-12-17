@@ -78,6 +78,7 @@ test('記録を整える', () => {
   assert.strictEqual(d.level, 'normal');
   assert.strictEqual(d.show, 'look');
   assert.strictEqual(d.model, 'study');
+  assert.strictEqual(Figure.cleanRecord({ pose: 'run', yaw: 0, pitch: 0, score: 0, model: 'custom' }, 'd').model, 'custom');
   assert.strictEqual(Figure.cleanRecord({ pose: 'nope', yaw: 0, pitch: 0, score: 1 }, 'd'), null);
   assert.strictEqual(Figure.cleanRecord({ pose: 'stand', yaw: 0, pitch: 0, score: 5 }, 'd'), null);
   assert.strictEqual(Figure.cleanRecord(null, 'd'), null);
