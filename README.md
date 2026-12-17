@@ -159,11 +159,19 @@ Drawabox のレッスン1（重ね線・ゴースティング線・楕円の表�
 
 ## 人体（3D モデル）
 
-お手本窓の「人体」で、3D のモデルを好きなポーズ・角度で見て描く。アニメ・漫画の絵を描くための練習なので、モデルは VRoid Studio で作ったアニメ調の女性（YacobiHime 作）。
+メイン窓の「3Dモデル」タブか、お手本窓の「人体」で、3D のモデルを好きなポーズ・角度で見て描く。タブはアプリの中で大きく見る用、お手本窓は SAI2 の上に重ねて描きながら見る用とドリル用（タブの「お手本窓で開く」で開ける）。読み込んだモデルの一覧・操作方法・画質・光の高さは両方で共有する。アニメ・漫画の絵を描くための練習なので、モデルは VRoid Studio で作ったアニメ調の女性（YacobiHime 作）。
 
 - モデルは2つ：**素体**（黒のインナーだけ。体の形を見る）と**制服**（セーラー服。服のしわ・重なりを見る）
 - ポーズは13こ：立つ・片足に重心・歩く・走る・椅子に座る・体育座り・しゃがむ・手を挙げる・振り返る・伸び・前に手を伸ばす・ジャンプ・蹴る。床に足（座るポーズなら腰）が着くように置く
-- ドラッグで回す、Shift＋ドラッグで光の向き、ホイールで寄る。「正面」で正面・目の高さに戻す
+- 操作方法は4つから選べる（一覧の「操作方法」）。どれも、なめらかに止まり、ホイールはカーソルの方へ寄る
+  | 操作方法 | 回す | 動かす | 寄る |
+  |---|---|---|---|
+  | 標準 | 左ドラッグ | 右ドラッグ・Shift＋左 | ホイール・中ドラッグ |
+  | ペン（液タブ） | ドラッグ | Shift＋ドラッグ | Ctrl＋ドラッグ・ホイール |
+  | MMD 風 | 右ドラッグ | 中ドラッグ | ホイール |
+  | Blender 風 | 中ドラッグ | Shift＋中 | ホイール（テンキー 1・3・7、Ctrl で反対側） |
+- どの操作方法でも：Alt＋左ドラッグで光の向きと高さ、ダブルクリックでそこを回す中心に、F（か Home）で全身に戻す、1・3・7 で正面・横・真上、矢印キーで15°ずつ回す、＋−で寄る。「正面」で正面・目の高さに、「全身」で向きはそのまま全身が入るように戻す。タッチは1本指で回す、2本指で寄る・動かす
+- 画質は3つ：**軽い**（今までの表示）／**きれい**（まわりからの光・物の間の陰（GTAO）・アニメ調の輪郭線・色の仕上げ。最初はこれ）／**レイトレーシング**（光が物に当たって跳ね返るのを計算する。止めて見ていると少しずつきれいになり、400回重ねたら止まる。動かすと計算し直す）。レイトレーシングは「色つき」「粘土」のとき。使えない PC では「きれい」で表示する
 - レンズは 24・35・50・85mm（35mm 判で換算）。小さいほどパース（近いところが大きく見える）が強い
 - 見せ方：色つき／粘土（明暗だけ）／影を2色で（アニメ塗りの影の形）／シルエット
 - 「箱と円柱」で、胸と腰の箱・腕と脚の円柱・頭の球・背骨の線・首の付け根から真下の線（重心）を重ねる
@@ -183,7 +191,7 @@ Drawabox のレッスン1（重ね線・ゴースティング線・楕円の表�
 
 - `src/models/study.vrm`・`src/models/uniform.vrm` は YacobiHime が VRoid Studio で作ったもの。VRM の利用条件は、利用者の制限なし・商用（個人・法人）OK・再配布OK・改変して再配布OK・クレジット不要
 - ただし体・髪・目・服などの元になった VRoid Studio のプリセットは pixiv の素材で、CC0 ではない。プリセットの扱いは [VRoid Studio の利用規約・ガイドライン](https://vroid.com/studio/guidelines) に従う（VRM の中の thirdPartyLicenses にも書いてある）
-- 3D の表示には three.js r171（MIT。MMDLoader・MMDAnimationHelper を含む）と @pixiv/three-vrm 3.6.1（MIT）を使う。`src/vendor/three` に置いてあり、作り直すときは `tools/vendor-3d.mjs` を使う（バンドラを使わないので `from 'three'` を相対パスに書き換える）。three.js は MMD（PMX）を読む MMDLoader が入っている最後の版の r171 に固定する
+- 3D の表示には three.js r171（MIT。MMDLoader・MMDAnimationHelper・OrbitControls・OutlineEffect・GTAOPass などを含む）と @pixiv/three-vrm 3.6.1（MIT）、レイトレーシングに three-gpu-pathtracer 0.0.23（MIT）と three-mesh-bvh 0.8.3（MIT）を使う。three-gpu-pathtracer は r171 で動く最後の版。レイトレーシングには、モデルを今のポーズで固めて材質ごとに分けた形を渡す（VRM の輪郭線の殻のように、同じ頂点を2つの材質で使う形だと材質がずれるため）。`src/vendor/three` に置いてあり、作り直すときは `tools/vendor-3d.mjs` を使う（バンドラを使わないので `from 'three'` を相対パスに書き換える）。three.js は MMD（PMX）を読む MMDLoader が入っている最後の版の r171 に固定する
 
 ## 見る力の練習（間違いの記録・記憶で描く）
 
@@ -297,9 +305,11 @@ src/                 画面（ビルド不要の素の HTML/CSS/JS）
   reference.html/.css/.js  お手本窓（お手本・記憶・ジェスチャー・ガイド・頭ドリル・人体、ずれの記録）
   figure.js          人体（3D）のポーズ・ランダムな角度・言葉にした角度・記録の整え方とまとめ（両方の窓とテストで使う）
   figure-ui.js       お手本窓の「人体」の操作とドリル
-  figure3d.js        3D の表示（VRM・PMX・PMD の読み込み・ポーズ・VPD・カメラ・見せ方・箱と円柱）。ES モジュール
+  figure-lib.js      読み込んだモデル・ポーズの一覧と見方の設定（操作方法・画質）。両方の窓で共有する
+  model3d-tab.js     メイン窓の「3Dモデル」タブ
+  figure3d.js        3D の表示（VRM・PMX・PMD の読み込み・ポーズ・VPD・カメラと操作方法・見せ方・画質・レイトレーシング・箱と円柱）。どの画面でも使える。ES モジュール
   models/            同梱の 3D モデル（VRM。上の「モデルの権利」）
-  vendor/three/      three.js r171 と @pixiv/three-vrm（MIT。ライセンスの写しと版も置く）
+  vendor/three/      three.js r171・@pixiv/three-vrm・three-gpu-pathtracer・three-mesh-bvh（MIT。ライセンスの写しと版も置く）
   guide.js           頭と箱のガイドの形の計算（回転と透視投影）
   headdrill.js       頭の角度ドリルのお題の選び方・向きの分け方・まとめ（両方の窓とテストで使う）
 tests/guide.test.js  ガイドの計算のテスト
@@ -309,7 +319,8 @@ tests/plan.test.js  今日のメニューの合計時間・50%ルール・2分�
 tests/examples.test.js  お手本の図が壊れていないか・演習の id と合っているかのテスト
 tests/demo.test.js  描く順番のアニメーションのデータ（全部の図にあるか・時間・素振りと失敗例の速さ）のテスト
 tests/headdrill.test.js  頭の角度ドリルのお題の範囲・苦手な向きの出やすさ・まとめのテスト
-tests/figure.test.js  人体のポーズ（ボーン名・左右反転）・ランダムな角度の範囲・記録の整え方・まとめのテスト
+tests/figure.test.js  人体のポーズ（ボーン名・左右反転）・ランダムな角度の範囲・記録の整え方・まとめ・操作方法と見方の設定のテスト
+tests/figure-lib.test.js  読み込んだモデルの一覧（前の場所からの引っ越し・足す・外す・エスケープ）と見方の設定の保存のテスト
 tests/fixed.test.js  定点観測の月の並べ方・まだのお題・見比べる2枚のテスト
 tests/study.test.js  ずれの種類・記憶で描く予定・ずれの集計・模写の候補の選び方のテスト
 src-tauri/
@@ -323,7 +334,7 @@ src-tauri/
   src/state.rs       記録の型と読み書き
   src/artworks.rs    画像フォルダの読み取り・監視（notify）・ファイル名の日付
   capabilities/      画面に許可する権限（メイン窓用・お手本窓用・お知らせの小窓用）
-tools/vendor-3d.mjs  three.js と three-vrm を src/vendor/three に入れ直す
+tools/vendor-3d.mjs  three.js・three-vrm・three-gpu-pathtracer・three-mesh-bvh を src/vendor/three に入れ直す
 ```
 
 `src/index.html` は普通のブラウザでも開ける（作品の機能以外を確認できる）。
