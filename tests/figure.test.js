@@ -111,10 +111,23 @@ test('操作方法：どれもボタンの割り当てと説明があり、知�
 });
 
 test('見方の設定は範囲にそろえる（壊れた値でも使える）', () => {
-  assert.deepStrictEqual(Figure.cleanViewSettings(null), { controls: 'standard', quality: 'fine', lightHeight: 45, outline: true });
+  assert.deepStrictEqual(Figure.cleanViewSettings(null), { controls: 'standard', quality: 'anime', lightHeight: 45, outline: true });
   assert.deepStrictEqual(Figure.cleanViewSettings({ controls: 'blender', quality: 'rt', lightHeight: 999, outline: false }),
     { controls: 'blender', quality: 'rt', lightHeight: 85, outline: false });
-  assert.strictEqual(Figure.cleanViewSettings({ quality: 'ultra', lightHeight: 'x' }).quality, 'fine');
+  assert.strictEqual(Figure.cleanViewSettings({ quality: 'ultra', lightHeight: 'x' }).quality, 'anime');
+  assert.strictEqual(Figure.qualityOf('fine'), 'anime'); // 前の版の「きれい」
+  assert.deepStrictEqual(Object.keys(Figure.QUALITY), ['anime', 'real', 'rt', 'fast']);
   assert.strictEqual(Figure.cleanViewSettings({ lightHeight: 'x' }).lightHeight, 45);
   assert.strictEqual(Figure.qualityOf('fast'), 'fast');
+});
+
+test('光のプリセット：id が重ならず、範囲の中で、向きと高さから見分けられる', () => {
+  const ids = Figure.LIGHTS.map((l) => l.id);
+  assert.strictEqual(new Set(ids).size, ids.length);
+  for (const l of Figure.LIGHTS) {
+    assert.ok(l.light >= -180 && l.light <= 180 && l.height >= 5 && l.height <= 85, l.id);
+    assert.strictEqual(Figure.lightPresetOf(l.light, l.height), l.id);
+  }
+  assert.strictEqual(Figure.lightPresetOf(165 - 360, 30), 'back'); // -195° は 165° と同じ
+  assert.strictEqual(Figure.lightPresetOf(10, 50), '');
 });

@@ -27,6 +27,8 @@ const FigureUI = (() => {
     $('#f-level').innerHTML = Object.entries(Figure.LEVELS).map(([k, l]) => `<option value="${k}">${esc(l.label)}</option>`).join('');
     $('#f-show').innerHTML = Object.entries(Figure.SHOWS).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('');
     $('#f-lens').innerHTML = L.lensOptions();
+    $('#f-lightp').innerHTML = L.lightOptions();
+    $('#f-lightp').value = Figure.lightPresetOf(f.light, L.settings().lightHeight);
     $('#f-model').value = f.model;
     $('#f-terms-btn').hidden = !isCustom(f.model);
     $('#f-pose').value = Figure.POSE[f.pose] || findVpd(f.pose) ? f.pose : 'stand';
@@ -374,6 +376,15 @@ const FigureUI = (() => {
   $('#f-quality').addEventListener('change', (e) => { L.saveSettings({ quality: e.target.value }); if (ready()) window.Figure3D.setQuality(e.target.value); renderInfo(); });
   $('#f-controls').addEventListener('change', (e) => { L.saveSettings({ controls: e.target.value }); if (ready()) window.Figure3D.setControls(e.target.value); renderInfo(); });
   $('#f-structure').addEventListener('change', (e) => { set('structure', e.target.checked); if (ready() && F.phase === 'idle') window.Figure3D.setStructure(e.target.checked); });
+  $('#f-lightp').addEventListener('change', (e) => {
+    const l = Figure.LIGHTS.find((x) => x.id === e.target.value);
+    if (!l) return;
+    fp().light = l.light;
+    savePrefs();
+    L.saveSettings({ lightHeight: l.height });
+    if (ready()) window.Figure3D.setView({ light: l.light, lightHeight: l.height });
+    renderInfo();
+  });
   $('#f-random').addEventListener('click', () => {
     if (!ready()) return;
     const pose = Figure.pickPose(Math.random, window.Figure3D.pose);

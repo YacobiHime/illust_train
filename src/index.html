@@ -137,7 +137,8 @@
         </div>
         <div class="m3d-bar">
           <label title="胸と腰の箱・腕と脚の円柱・頭の球を重ねる"><input type="checkbox" id="m3d-structure"> 箱と円柱</label>
-          <label title="アニメ調の輪郭線（きれい・レイトレーシング以外では出ません）"><input type="checkbox" id="m3d-outline"> 輪郭線</label>
+          <label title="アニメ調の輪郭線（軽い・レイトレーシングでは出ません）"><input type="checkbox" id="m3d-outline"> 輪郭線</label>
+          <select id="m3d-lightp" title="光の当て方（決まった向きと高さ）"></select>
           <label class="m3d-range" title="光の向き（0 = カメラの後ろから、±180 = 逆光）">光の向き <input type="range" id="m3d-light" min="-180" max="180" step="5"></label>
           <label class="m3d-range" title="光の高さ">高さ <input type="range" id="m3d-light-h" min="5" max="85" step="5"></label>
           <button id="m3d-random" class="small" title="ポーズと角度をランダムに変える">ランダム</button>

@@ -6,7 +6,7 @@
 // ポーズ・角度の決め方・操作方法・画質の決まりは figure.js（Figure）にある。ここは表示と操作だけ。
 import * as THREE from './vendor/three/three.module.min.js';
 import { GLTFLoader } from './vendor/three/GLTFLoader.js';
-import { VRMLoaderPlugin, VRMUtils } from './vendor/three/three-vrm.module.min.js';
+import { VRMLoaderPlugin, VRMUtils, MToonMaterial } from './vendor/three/three-vrm.module.min.js';
 import { MMDLoader } from './vendor/three/MMDLoader.js';
 import { MMDAnimationHelper } from './vendor/three/MMDAnimationHelper.js';
 import { MMDParser } from './vendor/three/mmdparser.module.js';
@@ -253,8 +253,9 @@ export function createFigureView({ canvas, statusEl = null }) {
   const sun = new THREE.DirectionalLight(0xffffff, 2.2);
   sun.castShadow = true;
   sun.shadow.mapSize.set(2048, 2048);
-  sun.shadow.camera.left = -1.5; sun.shadow.camera.right = 1.5;
-  sun.shadow.camera.top = 2.2; sun.shadow.camera.bottom = -0.5;
+  // 光が低いと床の影が長く伸びるので、影を計算する範囲は広めにとる
+  sun.shadow.camera.left = -3.5; sun.shadow.camera.right = 3.5;
+  sun.shadow.camera.top = 3.5; sun.shadow.camera.bottom = -3.5;
   sun.shadow.camera.near = 0.1; sun.shadow.camera.far = 10;
   sun.shadow.bias = -0.0005;
   sun.shadow.normalBias = 0.01;
@@ -324,6 +325,8 @@ export function createFigureView({ canvas, statusEl = null }) {
         for (const k of Object.keys(looks)) delete looks[k];
       }
       orig.clear();
+      normalsKeep.clear();
+      savedGroups.clear();
       rig.root.traverse((o) => {
         if (!o.isMesh) return;
         o.castShadow = true;
@@ -483,7 +486,121 @@ export function createFigureView({ canvas, statusEl = null }) {
   const isOverlayPart = (m) => m.transparent && /Highlight|EyeIris|FaceBrow|Eyeline/i.test(m.name || '');
   const CLAY = 0xd9d6d0;
 
+  // ---------- アニメ（ゲーム風）の描き方 ----------
+  // MToon（VRM で標準のアニメ調の描き方）で描く。影は黒くせず「影色」に塗り、段の境目を少しやわらかく、ふちに光を足す。
+  // PMX・PMD は MMD の材質を MToon に置きかえる（影色はモデルのトゥーンテクスチャの暗い側の色から取る）。
+  // VRM はモデルの作者が決めた MToon をそのまま使う。どちらも顔には髪や体の影を落とさない（アニメの顔の影は落ち影ではない）。
+  const isFacePart = (m) => /顔|face|kao|頬|目|瞳|白目|まつ|睫|眉|eye|brow|lash|mouth|口|歯|舌|tooth|teeth|tongue|ハイライト|highlight/i.test(m.name || '');
+  const isHairPart = (m) => /髪|hair|kami|おさげ|ponytail|bangs/i.test(m.name || '') && !/band|clip|ribbon|pin|リボン|飾り|ピン|ゴム/i.test(m.name || '') && !isFacePart(m);
+  // 顔の肌（目・口・眉などの部品は除く）
+  const isFaceSkin = (m) => isFacePart(m) && !/eye|目|瞳|lash|まつ|睫|brow|眉|mouth|口|teeth|tooth|歯|tongue|舌|highlight|ハイライト/i.test(m.name || '');
+
+  // 髪の天使の輪：見る向きに合わせて、髪の上の方に横長の光の帯が出るマットキャップ
+  let angelRing = null;
+  function angelRingTexture() {
+    if (angelRing) return angelRing;
+    const n = 128;
+    const c = document.createElement('canvas');
+    c.width = c.height = n;
+    const g = c.getContext('2d');
+    const d = g.createImageData(n, n);
+    for (let y = 0; y < n; y++) {
+      for (let x = 0; x < n; x++) {
+        const nx = (x + 0.5) / n * 2 - 1, ny = 1 - (y + 0.5) / n * 2; // 画面から見た面の向き
+        const band = Math.exp(-(((ny - 0.55) / 0.09) ** 2)) * Math.max(0, 1 - Math.abs(nx) * 1.15);
+        const v = Math.round(255 * Math.min(1, band));
+        const i = (y * n + x) * 4;
+        d.data[i] = d.data[i + 1] = d.data[i + 2] = v;
+        d.data[i + 3] = 255;
+      }
+    }
+    g.putImageData(d, 0, 0);
+    angelRing = new THREE.CanvasTexture(c);
+    angelRing.colorSpace = THREE.SRGBColorSpace;
+    return angelRing;
+  }
+  const ANIME_SHADE = new THREE.Color(0.78, 0.70, 0.78); // 影色が分からないとき（少し紫寄りの影）
+
+  /** 影を受けないようにする（MToon のシェーダーの影の部分だけ外す） */
+  function noCastShadowOn(mat) {
+    const prevCompile = mat.onBeforeCompile;
+    const prevKey = mat.customProgramCacheKey;
+    mat.onBeforeCompile = function (sh, r) {
+      if (prevCompile) prevCompile.call(this, sh, r);
+      sh.fragmentShader = sh.fragmentShader.replaceAll('bvec2( directLight.visible, receiveShadow )', 'bvec2( directLight.visible, false )');
+    };
+    mat.customProgramCacheKey = function () { return (prevKey ? prevKey.call(this) : '') + '|noshadow'; };
+    return mat;
+  }
+
+  /** MMD のトゥーンテクスチャ（上が明るい側・下が影の側）から影色を取る。白いだけなら null */
+  const toonShadeCache = new Map();
+  function toonShade(tex) {
+    if (!tex || !tex.image || !tex.image.width) return null;
+    if (toonShadeCache.has(tex)) return toonShadeCache.get(tex);
+    let out = null;
+    try {
+      const img = tex.image;
+      const c = document.createElement('canvas');
+      c.width = 1; c.height = 8;
+      const g = c.getContext('2d');
+      if (img.data && img.width) {
+        // TGA など、ピクセルの配列で来たもの
+        const d = new ImageData(new Uint8ClampedArray(img.data.buffer ? img.data : img.data), img.width, img.height);
+        const cc = document.createElement('canvas'); cc.width = img.width; cc.height = img.height;
+        cc.getContext('2d').putImageData(d, 0, 0);
+        g.drawImage(cc, 0, 0, 1, 8);
+      } else g.drawImage(img, 0, 0, 1, 8);
+      const p = g.getImageData(0, 6, 1, 1).data; // 下の方（影の側）
+      const col = new THREE.Color().setRGB(p[0] / 255, p[1] / 255, p[2] / 255, THREE.SRGBColorSpace);
+      if (Math.min(col.r, col.g, col.b) < 0.95) out = col;
+    } catch (_) { out = null; }
+    toonShadeCache.set(tex, out);
+    return out;
+  }
+
+  function makeAnime(m) {
+    if (m.isMToonMaterial) {
+      // VRM：作者の決めた見た目のまま。顔の部品だけ落ち影を外す
+      const mat = m.clone();
+      if (isFacePart(m)) noCastShadowOn(mat);
+      return mat;
+    }
+    const edge = (m.userData && m.userData.outlineParameters) || {};
+    const base = m.diffuse && m.diffuse.isColor ? m.diffuse.clone() : m.color && m.color.isColor ? m.color.clone() : new THREE.Color(1, 1, 1);
+    const shade = toonShade(m.gradientMap) || ANIME_SHADE;
+    const mat = new MToonMaterial({
+      color: base, map: m.map || null,
+      transparent: !!m.transparent, opacity: m.opacity ?? 1, alphaTest: m.alphaTest || 0,
+      side: m.side, depthWrite: m.depthWrite,
+      shadeColorFactor: shade.clone(), shadeMultiplyTexture: m.map || null,
+      shadingShiftFactor: 0.0, shadingToonyFactor: 0.9, giEqualizationFactor: 0.9,
+      parametricRimColorFactor: new THREE.Color(0.22, 0.22, 0.25), rimLightingMixFactor: 1,
+      parametricRimFresnelPowerFactor: 5, parametricRimLiftFactor: 0,
+      matcapTexture: m.matcap && m.matcapCombine === THREE.AddOperation ? m.matcap : isHairPart(m) ? angelRingTexture() : null,
+      matcapFactor: m.matcap && m.matcapCombine === THREE.AddOperation ? new THREE.Color(1, 1, 1) : new THREE.Color(0.32, 0.32, 0.36),
+      outlineWidthMode: 'screenCoordinates',
+      outlineWidthFactor: edge.visible === false ? 0 : Math.min(0.006, Math.max(0.0012, (edge.thickness || 0.003) * 0.7)),
+      outlineColorFactor: new THREE.Color().fromArray(edge.color || [0.1, 0.1, 0.12]),
+      outlineLightingMixFactor: 0.6,
+    });
+    mat.name = m.name;
+    if (!m.map) mat.shadeMultiplyTexture = null;
+    if (isFacePart(m)) noCastShadowOn(mat);
+    mat.userData.animeEdge = edge.visible !== false && mat.outlineWidthFactor > 0;
+    return mat;
+  }
+  /** MToon の輪郭線（裏向きに少し太らせた殻） */
+  function makeAnimeOutline(mat) {
+    const o = mat.clone();
+    o.name = mat.name + ' (Outline)';
+    o.isOutline = true;
+    o.side = THREE.BackSide;
+    return o;
+  }
+
   function makeLook(kind, m) {
+    if (kind === 'anime') return makeAnime(m);
     const common = { map: m.map || null, transparent: !!m.transparent, alphaTest: m.alphaTest || 0, side: m.side, depthWrite: m.depthWrite };
     let mat;
     if (kind === 'pt-color' || kind === 'pt-clay') {
@@ -512,7 +629,91 @@ export function createFigureView({ canvas, statusEl = null }) {
   }
 
   /** 今の見せ方と画質で、どのマテリアルを使うか */
-  const lookKey = () => (rtUsable() ? `pt-${V.look}` : V.look);
+  const animeOn = () => V.quality === 'anime' && V.look === 'color';
+  const lookKey = () => (rtUsable() ? `pt-${V.look}` : animeOn() ? 'anime' : V.look);
+  const savedGroups = new Map(); // アニメの輪郭線のために足した分を戻すため、元の三角形の分け方を覚える
+
+  // 顔の影を整える：顔の肌の向き（法線）を、頭の中の点から外へ向く球の向きに寄せる。
+  // そのままだと目・鼻・口のまわりの細かい凹凸で影がまだらになる。球に寄せると、アニメの顔のように大きな形の影になる
+  const normalsKeep = new Map(); // メッシュ → { orig, anime }
+  function boneBindPos(o, bone, re) {
+    if (!o.skeleton) return null;
+    let i = o.skeleton.bones.indexOf(bone);
+    // VRM は表に出すボーン（正規化）と、メッシュが使うボーンが別。名前で探す
+    if (i < 0) i = o.skeleton.bones.findIndex((b) => re.test(b.name || ''));
+    if (i < 0) return null;
+    return new THREE.Vector3().setFromMatrixPosition(new THREE.Matrix4().copy(o.skeleton.boneInverses[i]).invert());
+  }
+  function animeNormals(o, base) {
+    if (normalsKeep.has(o)) return normalsKeep.get(o).anime;
+    const g = o.geometry;
+    const nor = g.attributes.normal, pos = g.attributes.position;
+    let anime = null;
+    const mats = [].concat(base);
+    const head = V.rig.bone('head'), neck = V.rig.bone('neck');
+    if (nor && o.isSkinnedMesh && mats.some(isFaceSkin)) {
+      const hp = boneBindPos(o, head, /(^|_)head$|^頭$/i), np = boneBindPos(o, neck, /(^|_)neck$|^首$/i);
+      if (hp) {
+        const up = np ? hp.clone().sub(np) : new THREE.Vector3(0, 0.08, 0);
+        const len = Math.max(1e-4, up.length());
+        const center = hp.clone().add(up.multiplyScalar(1.05)); // 頭の真ん中あたり（首の長さくらい上）
+        const total = g.index ? g.index.count : pos.count;
+        const groups = g.groups.length ? g.groups : [{ start: 0, count: total, materialIndex: 0 }];
+        anime = nor.clone();
+        const done = new Uint8Array(pos.count);
+        const p = new THREE.Vector3(), n = new THREE.Vector3(), sn = new THREE.Vector3();
+        for (const gr of groups) {
+          const m = Array.isArray(base) ? base[gr.materialIndex] : base;
+          if (!m || !isFaceSkin(m)) continue;
+          const end = Math.min(total, gr.start + gr.count);
+          for (let k = gr.start; k < end; k++) {
+            const v = g.index ? g.index.getX(k) : k;
+            if (done[v]) continue;
+            done[v] = 1;
+            p.fromBufferAttribute(pos, v);
+            n.fromBufferAttribute(nor, v);
+            sn.copy(p).sub(center);
+            if (sn.length() > len * 4) continue; // 頭から遠い点（分け方が違うモデル）はそのまま
+            sn.normalize();
+            n.lerp(sn, 0.75).normalize();
+            anime.setXYZ(v, n.x, n.y, n.z);
+          }
+        }
+      }
+    }
+    normalsKeep.set(o, { orig: nor, anime });
+    return anime;
+  }
+
+  /** PMX・PMD に MToon の輪郭線を足す（材質ごとに、同じ三角形を輪郭線の材質でもう一度描く） */
+  function addAnimeOutlines(o, cache) {
+    const g = o.geometry;
+    const mats = [].concat(o.material);
+    const total = g.index ? g.index.count : g.attributes.position.count;
+    const groups = g.groups.length ? g.groups : [{ start: 0, count: total, materialIndex: 0 }];
+    const extra = [];
+    groups.forEach((gr) => {
+      const mat = mats[gr.materialIndex];
+      if (!mat || !mat.userData.animeEdge || mat.transparent && mat.opacity < 0.9) return;
+      const key = 'outline:' + mat.uuid;
+      if (!cache.has(key)) cache.set(key, makeAnimeOutline(mat));
+      extra.push({ start: gr.start, count: gr.count, mat: cache.get(key) });
+    });
+    if (!extra.length) return;
+    savedGroups.set(o, g.groups.map((x) => ({ ...x })));
+    if (!g.groups.length) g.addGroup(0, total, 0);
+    for (const e of extra) {
+      mats.push(e.mat);
+      g.addGroup(e.start, e.count, mats.length - 1);
+    }
+    o.material = mats;
+  }
+  function setAnimeOutlineVisible() {
+    const c = looks.anime;
+    if (!c) return;
+    // 足した輪郭線も、VRM の作者の輪郭線（の写し）も、輪郭線のチェックに合わせる
+    c.forEach((mat) => { if (mat.isOutline) mat.visible = V.outline; });
+  }
 
   function applyLook() {
     if (!V.rig) return;
@@ -520,6 +721,11 @@ export function createFigureView({ canvas, statusEl = null }) {
     V.rig.root.traverse((o) => {
       if (!o.isMesh || !orig.has(o)) return;
       const base = orig.get(o);
+      if (savedGroups.has(o)) { o.geometry.groups = savedGroups.get(o).map((g) => ({ ...g })); savedGroups.delete(o); }
+      // 顔の向き（法線）：アニメの色つきだけ整えたものを使う
+      const an = kind === 'anime' ? animeNormals(o, base) : null;
+      const keep = normalsKeep.get(o);
+      if (keep) o.geometry.setAttribute('normal', an || keep.orig);
       if (kind === 'color') { o.material = base; return; }
       const cache = (looks[kind] = looks[kind] || new Map());
       const conv = (m) => {
@@ -527,7 +733,10 @@ export function createFigureView({ canvas, statusEl = null }) {
         return cache.get(m);
       };
       o.material = Array.isArray(base) ? base.map(conv) : conv(base);
+      // VRM は作者の輪郭線がもう付いている
+      if (kind === 'anime' && ![].concat(base).some((m) => m.isMToonMaterial)) addAnimeOutlines(o, cache);
     });
+    setAnimeOutlineVisible();
     const sil = V.look === 'silhouette';
     floor.visible = !sil;
     ring.visible = !sil && !rtUsable();
@@ -835,7 +1044,7 @@ export function createFigureView({ canvas, statusEl = null }) {
   });
 
   // ---------- 画づくり ----------
-  // きれい：まわりからの光（部屋の環境光）・物の間の陰（GTAO）・アニメ調の輪郭線・色の仕上げ
+  // 写実：まわりからの光（部屋の環境光）・物の間の陰（GTAO）・色の仕上げ。アニメ・写実とも輪郭線とアンチエイリアスはここで
   const pmrem = new THREE.PMREMGenerator(renderer);
   let roomEnv = null;
   const envTexture = () => (roomEnv = roomEnv || pmrem.fromScene(new RoomEnvironment(), 0.04).texture);
@@ -847,7 +1056,8 @@ export function createFigureView({ canvas, statusEl = null }) {
     render(r, writeBuffer, readBuffer) {
       r.setRenderTarget(this.renderToScreen ? null : readBuffer);
       r.clear();
-      if (V.outline && V.look !== 'silhouette' && V.look !== 'clay') outline.render(scene, camera);
+      // 輪郭線：アニメ（ゲーム風）の色つきは MToon が自分で描くので重ねない
+      if (V.outline && V.look !== 'silhouette' && V.look !== 'clay' && !animeOn()) outline.render(scene, camera);
       else r.render(scene, camera);
     }
   }
@@ -862,14 +1072,14 @@ export function createFigureView({ canvas, statusEl = null }) {
     gtao = new GTAOPass(scene, camera, w, h);
     gtao.updateGtaoMaterial({ radius: 0.12, distanceExponent: 1.5, thickness: 1, scale: 1, samples: 16 });
     gtao.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 6, rings: 2, samples: 16 });
-    gtao.blendIntensity = 0.85;
+    gtao.blendIntensity = 0.6;
     composer.addPass(gtao);
     composer.addPass(new OutputPass());
     composer.setSize(w, h);
     return composer;
   }
 
-  /** 画面の後ろの色（きれい・レイトレーシングでは背景を塗る） */
+  /** 画面の後ろの色（軽い以外では背景を塗る） */
   function backColor() {
     for (let el = canvas; el && el !== document.documentElement; el = el.parentElement) {
       const c = getComputedStyle(el).backgroundColor;
@@ -1031,21 +1241,36 @@ export function createFigureView({ canvas, statusEl = null }) {
     if (n !== rt.lastSamples) { rt.lastSamples = n; if (renderCb) renderCb({ quality: 'rt', samples: n, max: RT_MAX_SAMPLES }); }
   }
 
+  /** 描き方ごとの光と仕上げ。real（写実）はレイトレーシングを使えない見せ方のときも */
+  const renderMode = () => (V.quality === 'fast' ? 'fast' : animeOn() ? 'anime' : V.quality === 'anime' ? 'anime-plain' : 'real');
+  function applyLightingMode() {
+    const mode = renderMode();
+    const real = mode === 'real';
+    // 写実だけ色の仕上げ（トーンマッピング）をかける。アニメ調にかけると色が白っぽく霞む
+    renderer.toneMapping = real ? THREE.NeutralToneMapping : THREE.NoToneMapping;
+    renderer.toneMappingExposure = 1;
+    const big = mode !== 'fast';
+    if (sun.shadow.mapSize.x !== (big ? 4096 : 2048)) {
+      sun.shadow.mapSize.set(big ? 4096 : 2048, big ? 4096 : 2048);
+      if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
+    }
+    sun.shadow.radius = big ? 3 : 1;
+    // アニメ：明るい側がちょうどモデルの色になる強さ（MToon は影の側を影色で塗る）
+    sun.intensity = mode === 'anime' ? 2.4 : 2.2;
+    hemi.intensity = mode === 'anime' ? 0.9 : real ? 0.7 : 1.1;
+    shadowFloorMat.opacity = big ? 0.22 : 0.18;
+    if (gtao) gtao.enabled = real; // 物の間の陰は写実だけ（アニメ調ではくすむ）
+    rt.light = true;
+  }
+
   /** 画質を替える */
   function setQuality(q) {
     const prev = V.quality;
     V.quality = Figure.qualityOf(q);
-    const fine = V.quality !== 'fast';
-    renderer.toneMapping = fine ? THREE.NeutralToneMapping : THREE.NoToneMapping;
-    renderer.toneMappingExposure = 1;
-    sun.shadow.mapSize.set(fine ? 4096 : 2048, fine ? 4096 : 2048);
-    sun.shadow.radius = fine ? 3 : 1;
-    if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
-    hemi.intensity = fine ? 0.7 : 1.1;
-    shadowFloorMat.opacity = fine ? 0.24 : 0.18;
+    applyLightingMode();
     if (V.quality === 'rt') tracer();
-    if (V.quality === 'rt' && !rt.ok) setStatus('この PC ではレイトレーシングが使えないので「きれい」で表示します');
-    if (prev !== V.quality || !fine) { scene.environment = null; scene.background = null; }
+    if (V.quality === 'rt' && !rt.ok) setStatus('この PC ではレイトレーシングが使えないので「写実」で表示します');
+    if (prev !== V.quality) { scene.environment = null; scene.background = null; }
     applyLook();
     rt.scene = true;
     rt.lastSamples = -1;
@@ -1072,11 +1297,14 @@ export function createFigureView({ canvas, statusEl = null }) {
       scene.background = null;
       renderer.render(scene, camera);
     } else {
-      // きれい（レイトレーシングを使えないときも）
+      // アニメ・写実（レイトレーシングを使えない見せ方のときも）
+      const real = renderMode() === 'real';
       scene.background = backColor();
-      scene.environment = envTexture();
+      scene.environment = real ? envTexture() : null;
       scene.environmentIntensity = 0.55;
-      ensureComposer().render();
+      ensureComposer();
+      gtao.enabled = real;
+      composer.render();
     }
     drawOverlay();
   }
@@ -1156,11 +1384,11 @@ export function createFigureView({ canvas, statusEl = null }) {
     /** 向きはそのままで全身が入るように戻す */
     frameAll() { frameAll(); },
     view,
-    setLook(kind) { V.look = ['color', 'clay', 'toon', 'silhouette'].includes(kind) ? kind : 'color'; applyLook(); if (renderCb) renderCb({ quality: V.quality, samples: 0, max: RT_MAX_SAMPLES, rtLook: V.quality === 'rt' && !rtUsable() }); },
+    setLook(kind) { V.look = ['color', 'clay', 'toon', 'silhouette'].includes(kind) ? kind : 'color'; applyLightingMode(); applyLook(); if (renderCb) renderCb({ quality: V.quality, samples: 0, max: RT_MAX_SAMPLES, rtLook: V.quality === 'rt' && !rtUsable() }); },
     setStructure(on) { V.structure = !!on; updateStructure(); V.dirty = true; },
     setQuality,
     setControls,
-    setOutline(on) { V.outline = !!on; V.dirty = true; },
+    setOutline(on) { V.outline = !!on; setAnimeOutlineVisible(); V.dirty = true; },
     /** 記憶で描くときに隠す */
     setVisible(on) { V.visible = !!on; V.dirty = true; },
     /** ドラッグで回せるか（ドリル中は回せない） */
@@ -1178,9 +1406,24 @@ export function createFigureView({ canvas, statusEl = null }) {
     /** テスト用 */
     _bone(name) { const p = bonePos(name); return p ? [p.x, p.y, p.z] : null; },
     _redraw() { V.dirty = true; },
+    /** テスト用：材質の名前と、顔・髪として扱うか */
+    _materials() { const out = []; if (V.rig) V.rig.root.traverse((o) => { if (o.isMesh && orig.has(o)) [].concat(orig.get(o)).forEach((m) => out.push([m.name, isFacePart(m) ? 'face' : isHairPart(m) ? 'hair' : ''])); }); return out; },
     _state() { return { quality: V.quality, controls: V.controls, look: V.look, rt: rtRunning(), samples: rt.tracer ? Math.floor(rt.tracer.samples) : 0, rtFailed: rt.failed, target: controls.target.toArray(), cam: camera.position.toArray(), buttons: { ...controls.mouseButtons } }; },
   };
-  const handle = { texturesArrived() { V.dirty = true; rt.scene = true; } };
+  // テクスチャが届いたら描き直す。アニメの影色はトゥーンテクスチャから取るので、届いた後に作り直す
+  let reanimeT = null;
+  const handle = {
+    texturesArrived() {
+      V.dirty = true; rt.scene = true;
+      clearTimeout(reanimeT);
+      reanimeT = setTimeout(() => {
+        if (!looks.anime || !V.rig || V.rig.kind === 'vrm') return;
+        toonShadeCache.clear();
+        delete looks.anime;
+        applyLook();
+      }, 400);
+    },
+  };
   views.add(handle);
   return api;
 }

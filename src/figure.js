@@ -267,11 +267,26 @@ const Figure = (() => {
 
   // 画質。fast は軽く、fine は環境光・陰（環境遮蔽）・輪郭線つき、rt はレイトレーシング（光の跳ね返りまで計算）
   const QUALITY = {
+    anime: { label: 'アニメ（ゲーム風）', tip: 'アニメ調のゲームのような描き方。影はモデルの影色で塗り、輪郭線とふちの光をつける' },
+    real: { label: '写実', tip: 'まわりからの光・物の間の陰をつけた、現実に近い描き方' },
+    rt: { label: 'レイトレーシング', tip: '光の跳ね返り・やわらかい影まで計算する写実の描き方。止めて見ると少しずつきれいになる（色つき・粘土のとき）' },
     fast: { label: '軽い', tip: '古いパソコンでも動く表示' },
-    fine: { label: 'きれい', tip: 'まわりからの光・物の間の陰・アニメ調の輪郭線をつける' },
-    rt: { label: 'レイトレーシング', tip: '光の跳ね返り・やわらかい影まで計算する。止めて見ると少しずつきれいになる（色つき・粘土のとき）' },
   };
-  const qualityOf = (id) => (QUALITY[id] ? id : 'fine');
+  // 光の当て方のプリセット（light はカメラから見た向き：0＝カメラの後ろから、＋＝右から、±180＝逆光。height は高さの角度）
+  const LIGHTS = [
+    { id: 'front', label: '正面寄り', tip: 'やわらかい影。形を見やすい', light: -30, height: 40 },
+    { id: 'side', label: '横から', tip: '明るい側と影の側がはっきり分かれる', light: -85, height: 25 },
+    { id: 'back', label: '逆光', tip: '体のほとんどが影色になり、ふちが光る', light: 165, height: 30 },
+    { id: 'top', label: '真上から', tip: '顔や胸の下に影ができる', light: -20, height: 82 },
+  ];
+  /** 今の光がどのプリセットか（どれでもなければ ''） */
+  const lightPresetOf = (light, height) => {
+    const p = LIGHTS.find((x) => Math.abs(((Number(light) - x.light + 540) % 360) - 180) <= 2 && Math.abs(Number(height) - x.height) <= 2);
+    return p ? p.id : '';
+  };
+
+  // 前の版の「きれい」（fine）は、アニメ（ゲーム風）にする
+  const qualityOf = (id) => (QUALITY[id] ? id : 'anime');
 
   /** 自由に見るときの設定を正しい範囲にそろえる（保存した値が壊れていても使えるように） */
   function cleanViewSettings(p) {
@@ -288,7 +303,7 @@ const Figure = (() => {
   return {
     POSES, POSE, LEVELS, LENSES, SCORES, TAGS, TAG, SHOWS, MEMORY_MS, MODELS, CONTROLS, QUALITY,
     mirror, boneRotations, lensFov, randomView, pickPose, describe, cleanTags, cleanRecord, summary,
-    controlsOf, controlsHelp, qualityOf, cleanViewSettings,
+    controlsOf, controlsHelp, qualityOf, cleanViewSettings, LIGHTS, lightPresetOf,
   };
 })();
 

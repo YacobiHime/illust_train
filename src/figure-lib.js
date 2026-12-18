@@ -122,6 +122,7 @@ const FigureLib = (() => {
   }
   const lensOptions = () => Figure.LENSES.map((mm) => `<option value="${mm}">${mm}mm</option>`).join('');
   const controlsOptions = () => Object.entries(Figure.CONTROLS).map(([k, c]) => `<option value="${k}">${esc(c.label)}</option>`).join('');
+  const lightOptions = () => '<option value="">光：自由</option>' + Figure.LIGHTS.map((l) => `<option value="${l.id}" title="${esc(l.tip)}">光：${esc(l.label)}</option>`).join('');
   const qualityOptions = () => Object.entries(Figure.QUALITY).map(([k, q]) => `<option value="${k}" title="${esc(q.tip)}">${esc(q.label)}</option>`).join('');
   const poseLabel = (val, G3) => {
     const v = G3 && G3.vpdActive && findVpd(val);
@@ -184,7 +185,7 @@ const FigureLib = (() => {
     BUNDLED, esc, errText,
     models, vpds, findModel, findVpd, isCustom, hasModel, specOf,
     addModelPath, renameModel, removeModel, addVpdPath, pickModelFile, pickVpdFile, nameFromInfo,
-    modelOptions, poseOptions, lensOptions, controlsOptions, qualityOptions, poseLabel, termsHtml,
+    modelOptions, poseOptions, lensOptions, controlsOptions, qualityOptions, lightOptions, poseLabel, termsHtml,
     settings, saveSettings, onChange,
   };
 })();

@@ -24,6 +24,8 @@ const Model3DTab = (() => {
     $('#m3d-lens').innerHTML = L.lensOptions();
     $('#m3d-quality').innerHTML = L.qualityOptions();
     $('#m3d-controls').innerHTML = L.controlsOptions();
+    $('#m3d-lightp').innerHTML = L.lightOptions();
+    $('#m3d-lightp').value = Figure.lightPresetOf(P.light, st.lightHeight);
     $('#m3d-model').value = P.model;
     $('#m3d-terms-btn').hidden = !L.isCustom(P.model);
     $('#m3d-pose').value = Figure.POSE[P.pose] || L.findVpd(P.pose) ? P.pose : 'stand';
@@ -184,6 +186,17 @@ const Model3DTab = (() => {
   $('#m3d-controls').addEventListener('change', (e) => { L.saveSettings({ controls: e.target.value }); if (ready()) G().setControls(e.target.value); renderInfo(); });
   $('#m3d-structure').addEventListener('change', (e) => { P.structure = e.target.checked; save(); if (ready()) G().setStructure(P.structure); });
   $('#m3d-outline').addEventListener('change', (e) => { L.saveSettings({ outline: e.target.checked }); if (ready()) G().setOutline(e.target.checked); });
+  $('#m3d-lightp').addEventListener('change', (e) => {
+    const l = Figure.LIGHTS.find((x) => x.id === e.target.value);
+    if (!l) return;
+    P.light = l.light;
+    save();
+    L.saveSettings({ lightHeight: l.height });
+    if (ready()) G().setView({ light: l.light, lightHeight: l.height });
+    fill();
+  });
+  $('#m3d-light').addEventListener('change', () => fill());
+  $('#m3d-light-h').addEventListener('change', () => fill());
   $('#m3d-light').addEventListener('input', (e) => { P.light = Number(e.target.value); save(); if (ready()) G().setView({ light: P.light }); });
   $('#m3d-light-h').addEventListener('input', (e) => { L.saveSettings({ lightHeight: Number(e.target.value) }); if (ready()) G().setView({ lightHeight: Number(e.target.value) }); });
   $('#m3d-random').addEventListener('click', () => {
