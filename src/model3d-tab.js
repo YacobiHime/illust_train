@@ -136,14 +136,16 @@ const Model3DTab = (() => {
     renderInfo();
   }
 
+  /** ポーズのファイル（VPD・VRMA）を選んで、自分のポーズ・手の形として読み込む */
   async function addVpd() {
-    const path = await L.pickVpdFile();
-    if (!path) { fill(); return; }
-    const v = L.addVpdPath(path);
-    P.pose = 'vpd:' + v.key;
-    save();
+    const paths = await L.pickPoseFiles();
+    if (!paths.length) { fill(); return; }
+    const r = await L.importPoseFiles(paths);
+    if (r.poses.length) { P.pose = Figure.MY + r.poses[0].key; save(); }
     fill();
-    await applyPose(P.pose);
+    fillHands();
+    if (r.poses.length && ready()) { await applyPose(P.pose); if (editing()) startEditing(); }
+    toast(L.importSummary(r));
     renderInfo();
   }
 
@@ -238,8 +240,8 @@ const Model3DTab = (() => {
   $('#m3d-axes').innerHTML = AXES.map((a) => `<label class="m3d-axis"><span id="m3d-ax-${a}-l"></span><input type="range" id="m3d-ax-${a}" min="-180" max="180" step="1"><output id="m3d-ax-${a}-v"></output></label>`).join('');
 
   const SIDES = ['left', 'right'];
-  const handOptions = () => '<option value="">（そのまま）</option>' + Figure.HANDS.map((h) => `<option value="${h.id}" title="${esc(h.tip)}">${esc(h.label)}</option>`).join('');
-  SIDES.forEach((s) => { $(`#m3d-hand-${s}`).innerHTML = handOptions(); });
+  const fillHands = () => SIDES.forEach((s) => { $(`#m3d-hand-${s}`).innerHTML = L.handOptions(); });
+  fillHands();
   $('#m3d-ik').checked = P.ik !== false;
 
   /** 編集を始める（今のポーズが自分のポーズなら、それを直す） */
@@ -290,7 +292,7 @@ const Model3DTab = (() => {
       const sel = $(`#m3d-hand-${s}`);
       sel.disabled = !fingers;
       sel.title = fingers ? '' : 'このモデルには指の骨がありません';
-      if (document.activeElement !== sel) sel.value = fingers ? Figure.handShapeOf(b, s) : '';
+      if (document.activeElement !== sel) sel.value = fingers ? L.handShapeOf(b, s) : '';
     });
     $('#m3d-pose-saveas').hidden = !editKey;
     $('#m3d-pose-del').hidden = !editKey;
@@ -328,8 +330,9 @@ const Model3DTab = (() => {
   });
   SIDES.forEach((s) => {
     $(`#m3d-hand-${s}`).addEventListener('change', (e) => {
-      if (!e.target.value) return;
-      replaceBones(Figure.withHand(G().bones, s, e.target.value));
+      const hb = e.target.value && L.handBones(e.target.value, s);
+      if (!hb) return;
+      replaceBones(Figure.cleanBones({ ...G().bones, ...hb }));
       e.target.blur();
     });
   });
@@ -415,6 +418,7 @@ const Model3DTab = (() => {
   // お手本窓で一覧や設定を変えたら、こちらにも反映する
   L.onChange((what) => {
     fill();
+    if (what === 'library') fillHands();
     if (what === 'settings' && ready()) applySettings();
     renderInfo();
   });

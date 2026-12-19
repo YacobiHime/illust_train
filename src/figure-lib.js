@@ -1,11 +1,12 @@
 'use strict';
 // 3D モデルまわりで、お手本窓（figure-ui.js）とメイン窓の「3Dモデル」タブ（model3d-tab.js）が共有するもの：
 //   ・自分で読み込んだモデル・VPD の一覧（ファイルの場所だけを覚える。ファイルは読むだけで、コピーも書き換えもしない）
-//   ・自分で作ったポーズ（関節の角度だけ。どのモデルにも当てられる）
+//   ・自分で作ったポーズ（関節の角度だけ。どのモデルにも当てられる）。VPD・VRMA のファイルから読み込んだポーズもここに入る
+//   ・読み込んだ手の形（指の角度だけ。左手で覚える）
 //   ・見方の設定（操作方法・画質・光の高さ・輪郭線）
 //   ・利用条件の表示
 // どちらも localStorage に置く（同じ源なので2つの窓で共有できる。片方で変えると storage イベントでもう片方に届く）。
-// figure.js（Figure）の後に読み込む。
+// figure.js（Figure）・pose-import.js（PoseImport）の後に読み込む。
 
 const FigureLib = (() => {
   const LIB_KEY = 'oekaki-3d-library';
@@ -14,6 +15,7 @@ const FigureLib = (() => {
   const BUNDLED = { study: '素体', uniform: '制服' };
   const MAX_FILES = 40;
   const MAX_POSES = 200;
+  const MAX_HANDS = 100;
   const KINDS = ['vrm', 'pmx', 'pmd'];
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const errText = (e) => (e && e.message ? e.message : String(e));
@@ -39,6 +41,18 @@ const FigureLib = (() => {
     return list.map(Figure.cleanUserPose).filter((p) => p && !seen.has(p.key) && seen.add(p.key)).slice(-MAX_POSES);
   }
 
+  function cleanHands(list) {
+    if (!Array.isArray(list)) return [];
+    const seen = new Set();
+    return list.map((h) => {
+      const p = Figure.cleanUserPose(h);
+      if (!p) return null;
+      const bones = {};
+      for (const [n, r] of Object.entries(p.bones)) if (n.startsWith('left') && Figure.FINGER_BONES.includes(n)) bones[n] = r;
+      return { key: p.key, name: p.name, bones };
+    }).filter((h) => h && !seen.has(h.key) && seen.add(h.key)).slice(-MAX_HANDS);
+  }
+
   function read(key) {
     try { return JSON.parse(localStorage.getItem(key) || 'null'); } catch (_) { return null; }
   }
@@ -52,12 +66,12 @@ const FigureLib = (() => {
     if (!l) {
       const old = read(OLD_KEY);
       const f = (old && old.figure) || {};
-      l = { models: cleanModels(f.models), vpds: cleanVpds(f.vpds), poses: [] };
+      l = { models: cleanModels(f.models), vpds: cleanVpds(f.vpds), poses: [], hands: [] };
       write(LIB_KEY, l);
     }
-    return { models: cleanModels(l.models), vpds: cleanVpds(l.vpds), poses: cleanPoses(l.poses) };
+    return { models: cleanModels(l.models), vpds: cleanVpds(l.vpds), poses: cleanPoses(l.poses), hands: cleanHands(l.hands) };
   }
-  const saveLib = (l) => write(LIB_KEY, { models: cleanModels(l.models), vpds: cleanVpds(l.vpds), poses: cleanPoses(l.poses) });
+  const saveLib = (l) => write(LIB_KEY, { models: cleanModels(l.models), vpds: cleanVpds(l.vpds), poses: cleanPoses(l.poses), hands: cleanHands(l.hands) });
 
   const models = () => lib().models;
   const vpds = () => lib().vpds;
@@ -82,6 +96,121 @@ const FigureLib = (() => {
     const l = lib();
     l.poses = l.poses.filter((p) => p.key !== key);
     saveLib(l);
+  }
+
+  // ---------- 読み込んだ手の形 ----------
+  const myHands = () => lib().hands;
+  /** 手の形を覚える（同じ名前があれば上書き）。bones は左手の指 */
+  function saveMyHand(name, bones) {
+    const l = lib();
+    const old = l.hands.find((h) => h.name === name);
+    const h = cleanHands([{ key: old ? old.key : newKey(), name, bones }])[0];
+    if (!h) return null;
+    if (old) Object.assign(old, h);
+    else {
+      if (l.hands.length >= MAX_HANDS) throw new Error(`覚えられる手の形は ${MAX_HANDS} こまでです`);
+      l.hands.push(h);
+    }
+    saveLib(l);
+    return h;
+  }
+  function removeMyHand(key) {
+    const l = lib();
+    l.hands = l.hands.filter((h) => h.key !== key);
+    saveLib(l);
+  }
+  /** 手の形（組み込みの id か 'my:' + key）の、片手の指の骨 → [x,y,z]（動かさない骨も [0,0,0] で入れる） */
+  function handBones(val, side) {
+    if (Figure.HAND[val]) return Figure.handBones(val, side);
+    const h = String(val).startsWith(Figure.MY) ? myHands().find((x) => Figure.MY + x.key === val) : null;
+    if (!h) return null;
+    const out = {};
+    for (const n of Figure.FINGER_BONES) {
+      if (!n.startsWith('left')) continue;
+      const r = h.bones[n] || [0, 0, 0];
+      out[side + n.slice(4)] = side === 'left' ? r.slice() : [r[0], -r[1], -r[2]];
+    }
+    return out;
+  }
+  /** ポーズの片手が、どの手の形か（組み込み・読み込んだもの。どれでもなければ ''） */
+  function handShapeOf(bones, side) {
+    const id = Figure.handShapeOf(bones, side);
+    if (id) return id;
+    const b = bones || {};
+    for (const h of myHands()) {
+      const val = Figure.MY + h.key;
+      const want = handBones(val, side);
+      if (Object.entries(want).every(([n, r]) => (b[n] || [0, 0, 0]).every((v, i) => Math.abs(v - r[i]) < 0.6))) return val;
+    }
+    return '';
+  }
+  const handOptions = () => '<option value="">（そのまま）</option>'
+    + Figure.HANDS.map((h) => `<option value="${h.id}" title="${esc(h.tip)}">${esc(h.label)}</option>`).join('')
+    + (myHands().length ? `<optgroup label="読み込んだ手の形">${myHands().map((h) => `<option value="${Figure.MY}${esc(h.key)}">${esc(h.name)}</option>`).join('')}</optgroup>` : '');
+
+  // ---------- ポーズのファイル（VPD・VRMA）を読み込む ----------
+  async function pickPoseFiles() {
+    if (!dialog()) return [];
+    const p = await dialog().open({ multiple: true, directory: false, title: 'ポーズのファイルを選ぶ（いくつでも）', filters: [{ name: 'ポーズ（VPD・VRMA）', extensions: ['vpd', 'vrma'] }] }).catch(() => null);
+    return !p ? [] : Array.isArray(p) ? p : [p];
+  }
+  async function readFile(path) {
+    const T = window.__TAURI__;
+    const f = await T.core.invoke('allow_model', { path });
+    if (f.kind !== 'vpd' && f.kind !== 'vrma') throw new Error('VPD・VRMA のファイルではありません');
+    const res = await fetch(T.core.convertFileSrc(f.path));
+    if (!res.ok) throw new Error(`ファイルを読めませんでした（${res.status}）`);
+    return { kind: f.kind, buf: await res.arrayBuffer() };
+  }
+  function decodeText(buf) {
+    try { return new TextDecoder('utf-8', { fatal: true }).decode(buf); } catch (_) { return new TextDecoder('shift_jis').decode(buf); }
+  }
+  /**
+   * ファイルを読んで、自分のポーズ・手の形として覚える（同じ名前があれば上書き）。
+   * 返すもの：{ poses: [保存したポーズ], hands: [覚えた手の形], errors: [{ name, message }] }
+   */
+  async function importPoseFiles(paths, read = readFile) {
+    const out = { poses: [], hands: [], errors: [] };
+    const handNames = new Set();
+    for (const path of paths) {
+      const file = baseName(path);
+      try {
+        const { kind, buf } = await read(path);
+        if (kind === 'vrma') {
+          const frame = PoseImport.pickFrame(PoseImport.parseVrma(buf));
+          out.poses.push(saveByName(PoseImport.nameOf(path, 'body'), frame.bones));
+          continue;
+        }
+        const pose = PoseImport.vpdToPose(PoseImport.parseVpd(decodeText(buf)));
+        if (pose.kind === 'hand') {
+          const name = PoseImport.nameOf(path, 'hand');
+          if (handNames.has(name)) continue; // 左右のファイルがあるときは、先に読んだほう
+          handNames.add(name);
+          const side = pose.sides.includes('left') ? 'left' : 'right';
+          const h = saveMyHand(name, PoseImport.leftHandOf(pose.bones, side));
+          if (h) out.hands.push(h);
+        } else {
+          out.poses.push(saveByName(PoseImport.nameOf(path, 'body'), pose.bones));
+        }
+      } catch (e) {
+        out.errors.push({ name: file, message: errText(e) });
+      }
+    }
+    return out;
+  }
+  /** 読み込んだ結果を、ひとことで */
+  function importSummary(r) {
+    const parts = [];
+    if (r.poses.length) parts.push(`ポーズ ${r.poses.length} こ`);
+    if (r.hands.length) parts.push(`手の形 ${r.hands.length} こ`);
+    let msg = parts.length ? `${parts.join('・')}を読み込みました。` : 'ポーズを読み込めませんでした。';
+    if (r.hands.length) msg += '手の形は「ポーズを作る」の左手・右手から選べます。';
+    if (r.errors.length) msg += `読めなかったファイル：${r.errors.slice(0, 3).map((e) => `${e.name}（${e.message}）`).join('、')}${r.errors.length > 3 ? ` ほか${r.errors.length - 3}こ` : ''}`;
+    return msg;
+  }
+  function saveByName(name, bones) {
+    const old = myPoses().find((p) => p.name === name);
+    return saveMyPose(name, bones, old ? old.key : null);
   }
   const isCustom = (key) => !BUNDLED[key];
   const hasModel = (key) => !!(BUNDLED[key] || findModel(key));
@@ -148,7 +277,7 @@ const FigureLib = (() => {
     return Figure.POSES.map((p) => `<option value="${p.id}">${esc(p.label)}</option>`).join('')
       + (my.length ? `<optgroup label="自分のポーズ">${my.map((p) => `<option value="${Figure.MY}${esc(p.key)}">${esc(p.name)}</option>`).join('')}</optgroup>` : '')
       + (vs.length ? `<optgroup label="読み込んだポーズ（VPD）">${vs.map((v) => `<option value="vpd:${esc(v.key)}">${esc(v.name)}</option>`).join('')}</optgroup>` : '')
-      + '<option value="__addvpd">＋ ポーズ（VPD）を読み込む…</option>';
+      + '<option value="__addvpd">＋ ポーズのファイル（VPD・VRMA）を読み込む…</option>';
   }
   const lensOptions = () => Figure.LENSES.map((mm) => `<option value="${mm}">${mm}mm</option>`).join('');
   const controlsOptions = () => Object.entries(Figure.CONTROLS).map(([k, c]) => `<option value="${k}">${esc(c.label)}</option>`).join('');
@@ -217,6 +346,7 @@ const FigureLib = (() => {
   return {
     BUNDLED, esc, errText,
     models, vpds, findModel, findVpd, isCustom, hasModel, specOf, myPoses, findMyPose, saveMyPose, removeMyPose,
+    myHands, saveMyHand, removeMyHand, handBones, handShapeOf, handOptions, pickPoseFiles, importPoseFiles, importSummary,
     addModelPath, renameModel, removeModel, addVpdPath, pickModelFile, pickVpdFile, nameFromInfo,
     modelOptions, poseOptions, lensOptions, controlsOptions, qualityOptions, lightOptions, poseLabel, termsHtml,
     settings, saveSettings, onChange,

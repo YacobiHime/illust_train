@@ -139,14 +139,15 @@ const FigureUI = (() => {
     renderInfo();
   }
 
+  /** ポーズのファイル（VPD・VRMA）を選んで、自分のポーズとして読み込む */
   async function addVpd() {
-    const path = await L.pickVpdFile();
-    if (!path) { fill(); return; }
-    const v = L.addVpdPath(path);
-    fp().pose = 'vpd:' + v.key;
-    savePrefs();
+    const paths = await L.pickPoseFiles();
+    if (!paths.length) { fill(); return; }
+    const r = await L.importPoseFiles(paths);
+    if (r.poses.length) { fp().pose = Figure.MY + r.poses[0].key; savePrefs(); }
     fill();
-    await applyPoseChoice(fp().pose);
+    if (r.poses.length) await applyPoseChoice(fp().pose);
+    toast(L.importSummary(r));
     renderInfo();
   }
 

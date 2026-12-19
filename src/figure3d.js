@@ -324,7 +324,7 @@ export function createFigureView({ canvas, statusEl = null }) {
       setStatus('モデルを読み込み中…');
       if (typeof spec === 'string') return vrmRig(MODEL_URL[key], { key, kind: 'vrm', name: key, bundled: true });
       const f = await invoke('allow_model', { path: spec.path });
-      if (f.kind === 'vpd') throw new Error('これはポーズ（VPD）のファイルです');
+      if (f.kind === 'vpd' || f.kind === 'vrma') throw new Error('これはポーズ（VPD・VRMA）のファイルです');
       const info = { key, kind: f.kind, name: f.name, path: f.path };
       if (f.kind === 'vrm') return vrmRig(fileUrl(f.path), info);
       return mmdRig(f.path, f.kind, f.textures, info);

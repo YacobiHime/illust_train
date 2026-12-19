@@ -1,4 +1,4 @@
-//! 人体（3D）：自分で用意したモデル（VRM・PMX・PMD）とポーズ（VPD）を、お手本窓で表示できるようにする。
+//! 人体（3D）：自分で用意したモデル（VRM・PMX・PMD）とポーズ（VPD・VRMA）を、お手本窓で表示できるようにする。
 //!
 //! ファイルは読むだけで、書き換えたり、どこかへ送ったりしない。
 //! 表示の許可は、選んだファイルと、PMX・PMD ならそのフォルダの中のテクスチャ（画像）だけに出す
@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Manager};
 
 /// モデル・ポーズとして受け付ける拡張子
-const MODEL_EXTS: &[&str] = &["vrm", "pmx", "pmd", "vpd"];
+const MODEL_EXTS: &[&str] = &["vrm", "pmx", "pmd", "vpd", "vrma"];
 /// PMX・PMD が使うテクスチャの拡張子（sph・spa はスフィアマップ）
 const TEXTURE_EXTS: &[&str] = &["png", "jpg", "jpeg", "bmp", "tga", "gif", "webp", "sph", "spa", "dds"];
 /// テクスチャを探す深さと数の上限（大きなフォルダに置かれていても止まらないように）
@@ -22,7 +22,7 @@ const MAX_MODEL_BYTES: u64 = 600 * 1024 * 1024;
 pub struct ModelFile {
     /// 選んだファイルのパス
     pub path: String,
-    /// "vrm" / "pmx" / "pmd" / "vpd"
+    /// "vrm" / "pmx" / "pmd" / "vpd" / "vrma"
     pub kind: String,
     /// 表示する名前（ファイル名から拡張子を除いたもの）
     pub name: String,
@@ -43,7 +43,7 @@ pub fn check(path: &str) -> Result<(PathBuf, String), String> {
     let p = PathBuf::from(path);
     let kind = ext_of(&p);
     if !MODEL_EXTS.contains(&kind.as_str()) {
-        return Err("VRM・PMX・PMD のモデルか、VPD のポーズを選んでください（zip などは先に展開してください）".into());
+        return Err("VRM・PMX・PMD のモデルか、VPD・VRMA のポーズを選んでください（zip などは先に展開してください）".into());
     }
     let meta = std::fs::symlink_metadata(&p).map_err(|_| format!("ファイルが見つかりません: {path}"))?;
     if meta.file_type().is_symlink() {
@@ -116,13 +116,14 @@ mod tests {
     #[test]
     fn check_accepts_models_and_poses_only() {
         let d = temp_dir("check");
-        for f in ["a.pmx", "b.VRM", "c.vpd", "d.pmd", "e.zip", "f.txt"] {
+        for f in ["a.pmx", "b.VRM", "c.vpd", "d.pmd", "e.zip", "f.txt", "g.vrma"] {
             fs::write(d.join(f), b"x").unwrap();
         }
         assert_eq!(check(d.join("a.pmx").to_str().unwrap()).unwrap().1, "pmx");
         assert_eq!(check(d.join("b.VRM").to_str().unwrap()).unwrap().1, "vrm");
         assert_eq!(check(d.join("c.vpd").to_str().unwrap()).unwrap().1, "vpd");
         assert_eq!(check(d.join("d.pmd").to_str().unwrap()).unwrap().1, "pmd");
+        assert_eq!(check(d.join("g.vrma").to_str().unwrap()).unwrap().1, "vrma");
         assert!(check(d.join("e.zip").to_str().unwrap()).unwrap_err().contains("展開"));
         assert!(check(d.join("f.txt").to_str().unwrap()).is_err());
         assert!(check(d.join("none.pmx").to_str().unwrap()).is_err());
