@@ -703,5 +703,8 @@ body.in-session .now-body.no-fig { grid-template-columns: 1fr; }
 .m3d-axis input { width: 100%; margin: 0; }
 .m3d-axis output { text-align: right; font-variant-numeric: tabular-nums; }
 .m3d-axes.off { opacity: .45; }
+.m3d-edit-check { display: flex; align-items: center; gap: 5px; font-size: 12px; }
+.m3d-hands { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; font-size: 12px; }
+.m3d-hands label { display: flex; flex-direction: column; gap: 2px; color: var(--muted); }
 .m3d-edit-row { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
 .m3d-edit-save { border-top: 1px solid var(--line); padding-top: 8px; display: flex; flex-direction: column; gap: 6px; }

@@ -135,11 +135,14 @@ test('光のプリセット：id が重ならず、範囲の中で、向きと�
 test('自分のポーズ：ボーンのつながりは腰から全部たどれる', () => {
   for (const name of Figure.BONE_NAMES) {
     let n = name, steps = 0;
-    while (Figure.BONE_PARENT[n]) { n = Figure.BONE_PARENT[n]; assert.ok(++steps < 10, name); }
+    while (Figure.BONE_PARENT[n]) { n = Figure.BONE_PARENT[n]; assert.ok(++steps < 15, name); }
     assert.strictEqual(n, 'hips', name);
+  }
+  for (const name of Figure.BODY_BONES) {
     assert.ok(Figure.jointInfo(name), name);
     assert.strictEqual(Figure.jointInfo(name).axes.length, 3, name);
   }
+  assert.strictEqual(Figure.BODY_BONES.length + Figure.FINGER_BONES.length, Figure.BONE_NAMES.length);
   assert.strictEqual(Figure.jointInfo('leftLowerArm').label, '左ひじ');
   assert.strictEqual(Figure.jointInfo('rightUpperLeg').label, '右太もも');
   assert.strictEqual(Figure.jointInfo('nope'), null);
@@ -175,4 +178,28 @@ test('自分のポーズ：保存する形を整える', () => {
   assert.strictEqual(Figure.cleanUserPose({ key: 'A B', name: 'x' }), null);
   assert.strictEqual(Figure.cleanUserPose(null), null);
   assert.strictEqual(Figure.cleanUserPose({ key: 'k', name: 'x'.repeat(60) }).name.length, 40);
+});
+
+test('手の形：左右の指の骨をそろえて作り、どの形か見分けられる', () => {
+  for (const h of Figure.HANDS) {
+    for (const side of ['left', 'right']) {
+      const b = Figure.handBones(h.id, side);
+      assert.strictEqual(Object.keys(b).length, 15, `${h.id} ${side}`);
+      for (const n of Object.keys(b)) assert.ok(Figure.FINGER_BONES.includes(n) && n.startsWith(side), n);
+      assert.strictEqual(Figure.handShapeOf(Figure.withHand({}, side, h.id), side), h.id, `${h.id} ${side}`);
+    }
+  }
+  // 右は左の左右反転
+  assert.deepStrictEqual(Figure.handBones('fist', 'right').rightIndexProximal, Figure.mirror(Figure.handBones('fist', 'left').leftIndexProximal));
+  // 片手を変えても、もう片方と体はそのまま
+  const b = Figure.withHand(Figure.withHand({ head: [5, 0, 0] }, 'left', 'fist'), 'right', 'point');
+  assert.deepStrictEqual(b.head, [5, 0, 0]);
+  assert.strictEqual(Figure.handShapeOf(b, 'left'), 'fist');
+  assert.strictEqual(Figure.handShapeOf(b, 'right'), 'point');
+  // 何もしていない手は「まっすぐ」。指を1本だけ変えたら、どれでもない
+  assert.strictEqual(Figure.handShapeOf({}, 'left'), 'flat');
+  assert.strictEqual(Figure.handShapeOf({ ...b, leftIndexDistal: [0, 0, -10] }, 'left'), '');
+  assert.strictEqual(Figure.handBones('nope', 'left'), null);
+  // 反対側にうつすと手の形もうつる
+  assert.strictEqual(Figure.handShapeOf(Figure.mirrorSide(b, 'left'), 'right'), 'fist');
 });

@@ -114,6 +114,13 @@ for (const [s, j] of [['left', '左'], ['right', '右']]) {
     [`${s}Shoulder`]: [`${j}肩`], [`${s}UpperArm`]: [`${j}腕`], [`${s}LowerArm`]: [`${j}ひじ`], [`${s}Hand`]: [`${j}手首`],
     [`${s}UpperLeg`]: [`${j}足`], [`${s}LowerLeg`]: [`${j}ひざ`], [`${s}Foot`]: [`${j}足首`], [`${s}Toes`]: [`${j}つま先`],
   });
+  // 指：親指０〜２、ほかは１〜３（数字は全角が標準。半角のモデルもある）
+  const FW = '０１２３';
+  const fingers = { Thumb: ['親指', 0], Index: ['人指', 1], Middle: ['中指', 1], Ring: ['薬指', 1], Little: ['小指', 1] };
+  for (const [f, [jp, start]] of Object.entries(fingers)) {
+    const parts = f === 'Thumb' ? ['Metacarpal', 'Proximal', 'Distal'] : ['Proximal', 'Intermediate', 'Distal'];
+    parts.forEach((part, i) => { MMD_BONES[`${s}${f}${part}`] = [`${j}${jp}${FW[start + i]}`, `${j}${jp}${start + i}`]; });
+  }
 }
 const MMD_RES = 'oekaki-mmd-res/'; // テクスチャの場所の目印（URL を作り直す）
 const MMD_SCALE = 0.08; // MMD の1 = 8cm
@@ -303,7 +310,7 @@ export function createFigureView({ canvas, statusEl = null }) {
     active: false, dirty: true, interactive: true,
   };
   // ポーズを作る（関節の印をドラッグして骨を回す）
-  const E = { on: false, sel: '', history: [], cb: null, drag: null, marks: new Map(), tips: new Map() };
+  const E = { on: false, sel: '', history: [], cb: null, drag: null, marks: new Map(), tips: new Map(), ik: true };
   const orig = new Map(); // メッシュ → 元のマテリアル
   const looks = {}; // 見せ方 → (元のマテリアル → 置きかえ)
   const markDirty = () => { V.dirty = true; };
@@ -1044,7 +1051,7 @@ export function createFigureView({ canvas, statusEl = null }) {
   const qOf = (r) => new THREE.Quaternion().setFromEuler(new THREE.Euler(r[0] * DEG, r[1] * DEG, r[2] * DEG, 'XYZ'));
   const degOf = (q) => { const e = new THREE.Euler().setFromQuaternion(q, 'XYZ'); return [e.x, e.y, e.z].map((v) => Figure.wrapDeg(v / DEG)); };
   const sideOf = (n) => (/^left/.test(n) ? 'left' : /^right/.test(n) ? 'right' : '');
-  const editable = () => (V.rig ? Figure.BONE_NAMES.filter((n) => V.rig.has(n)) : []);
+  const editable = () => (V.rig ? Figure.BODY_BONES.filter((n) => V.rig.has(n)) : []);
 
   /** ポーズの上での骨の向き（腰から順に回転をかけたもの。ポーズを書く向きで） */
   function worldQ(name) {
@@ -1107,7 +1114,10 @@ export function createFigureView({ canvas, statusEl = null }) {
       const el = document.createElement('button');
       el.type = 'button';
       el.className = 'f3d-joint' + (sideOf(n) ? ` ${sideOf(n)}` : ' center');
-      el.title = Figure.jointInfo(n).label + (n === 'hips' ? '（つまみで回す）' : '：ドラッグで動かす');
+      const label = Figure.jointInfo(n).label;
+      el.title = n === 'hips' ? `${label}（つまみで回す）`
+        : /Lower(Arm|Leg)$/.test(n) ? `${label}：ドラッグで動かす（${/Arm/.test(n) ? '手首' : '足首'}の印。腕・脚ごと動かすのは「手首・足首で〜」をオンに）`
+          : `${label}：ドラッグで動かす`;
       el.dataset.bone = n;
       el.addEventListener('pointerdown', (e) => {
         if (e.button !== 0) return;
@@ -1117,13 +1127,14 @@ export function createFigureView({ canvas, statusEl = null }) {
         if (n === 'hips') return;
         checkpoint();
         E.drag = { name: n, moved: false };
-        el.setPointerCapture(e.pointerId);
+        try { el.setPointerCapture(e.pointerId); } catch (_) { /* ペンが離れた後など */ }
         canvas.focus({ preventScroll: true });
       });
       el.addEventListener('pointermove', (e) => { if (E.drag && E.drag.name === n) dragTo(n, e.clientX, e.clientY); });
       const end = () => {
         if (!E.drag) return;
         if (!E.drag.moved) E.history.pop(); // 動かさなかった
+        else repose(); // 床に着け直す
         E.drag = null;
         emit();
       };
@@ -1150,24 +1161,113 @@ export function createFigureView({ canvas, statusEl = null }) {
     }
   }
 
-  /** 骨 name を回して、先がマウスの位置（画面に平行な面の上）に来るようにする */
-  function dragTo(name, cx, cy) {
+  /** 手首・足首の印（前腕・すねの先）なら、腕・脚ごと動かせる（IK） */
+  const ikLimb = (name) => (E.ik && /^(left|right)Lower(Arm|Leg)$/.test(name) && V.rig.has(Figure.BONE_PARENT[name]) ? Figure.BONE_PARENT[name] : null);
+
+  /** 骨 name を根元を中心に回して、先が T（世界の位置）を向くようにする。床に着け直しはしない */
+  function aim(name, T) {
     const piv = bonePos(name), end = tipPos(name);
     if (!piv || !end) return;
-    const r = canvas.getBoundingClientRect();
-    raycaster.setFromCamera(new THREE.Vector2(((cx - r.left) / r.width) * 2 - 1, -((cy - r.top) / r.height) * 2 + 1), camera);
-    const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(camera.getWorldDirection(new THREE.Vector3()), end);
-    const T = raycaster.ray.intersectPlane(plane, new THREE.Vector3());
-    if (!T) return;
-    const a = end.sub(piv), b = T.sub(piv);
+    const a = end.sub(piv), b = T.clone().sub(piv);
     if (a.lengthSq() < 1e-10 || b.lengthSq() < 1e-10) return;
     const dq = new THREE.Quaternion().setFromUnitVectors(a.normalize(), b.normalize());
     const F = V.rig.frame();
     const dqn = F.clone().invert().multiply(dq).multiply(F); // 世界での回転 → ポーズを書く向きでの回転
     const Wp = worldQ(Figure.BONE_PARENT[name]);
     const q = Wp.clone().invert().multiply(dqn).multiply(Wp).multiply(qOf((V.bones && V.bones[name]) || [0, 0, 0]));
+    V.bones = Figure.cleanBones({ ...(V.bones || {}), [name]: degOf(q) });
+    V.rig.pose(V.bones);
+    V.rig.root.updateMatrixWorld(true);
+  }
+
+  /**
+   * 2本の骨（上腕と前腕・太ももとすね）で、先（手首・足首）を T に届かせる。
+   * ひじ・ひざは今曲がっている向きのまま。のびきっているときは、ひじは後ろ・ひざは前に曲げる
+   */
+  function reach(upper, lower, T) {
+    const S = bonePos(upper), M = bonePos(lower), W = tipPos(lower);
+    if (!S || !M || !W) return;
+    const a = S.distanceTo(M), b = M.distanceTo(W);
+    if (a < 1e-6 || b < 1e-6) return;
+    const toT = T.clone().sub(S);
+    const d = Math.min(Math.max(toT.length(), Math.abs(a - b) + 1e-4), (a + b) * 0.9995);
+    const u = toT.lengthSq() > 1e-12 ? toT.normalize() : M.clone().sub(S).normalize();
+    // 曲げる向き：今のひじ・ひざの、根元と先を結ぶ線からのずれ。
+    // ただし、ひざは前、ひじは後ろ（か下）にしか曲がらない。のびきっているときや逆を向いているときは決まった向きにする
+    const leg = /Leg$/.test(upper);
+    const fwd = bodyForward(leg);
+    const off = M.clone().sub(S);
+    const perp = off.sub(u.clone().multiplyScalar(off.dot(u)));
+    const wrongWay = leg ? perp.dot(fwd) < a * 0.02 : perp.dot(fwd) > 0;
+    if (perp.length() < a * 0.04 || wrongWay) {
+      const pole = leg ? fwd.clone() : fwd.clone().multiplyScalar(-1).add(new THREE.Vector3(0, -0.5, 0));
+      perp.copy(pole.sub(u.clone().multiplyScalar(pole.dot(u))));
+      if (perp.lengthSq() < 1e-8) perp.set(0, leg ? 0 : -1, 0).add(fwd.clone().multiplyScalar(leg ? 1 : -1));
+    }
+    perp.normalize();
+    const cosA = (a * a + d * d - b * b) / (2 * a * d);
+    const sinA = Math.sqrt(Math.max(0, 1 - cosA * cosA));
+    const elbow = S.clone().addScaledVector(u, a * cosA).addScaledVector(perp, a * sinA);
+    aim(upper, elbow);
+    aim(lower, S.clone().addScaledVector(u, d));
+  }
+
+  /** 体の前の向き（世界）。左右の肩・股の位置と、腰から首への向きから求める */
+  function bodyForward(leg) {
+    const l = bonePos(leg ? 'leftUpperLeg' : 'leftUpperArm'), r = bonePos(leg ? 'rightUpperLeg' : 'rightUpperArm');
+    const h = bonePos('hips'), n = bonePos('neck') || bonePos('head');
+    if (!l || !r || !h || !n) return new THREE.Vector3(0, 0, 1);
+    const f = new THREE.Vector3().crossVectors(l.sub(r), n.sub(h));
+    return f.lengthSq() > 1e-12 ? f.normalize() : new THREE.Vector3(0, 0, 1);
+  }
+
+  /**
+   * マウスの位置だけでは、手足の先が体の前か後ろかが決まらない。
+   * 視線の上で、根元（肩・股）から同じ距離にある2点のうち、体の前にある方を選ぶ（手が背中に回りこまないように）
+   */
+  function frontPoint(upper, lower, T) {
+    const S = bonePos(upper), M = bonePos(lower), W = tipPos(lower);
+    if (!S || !M || !W) return T;
+    const L = S.distanceTo(M) + M.distanceTo(W);
+    const O = raycaster.ray.origin, D = raycaster.ray.direction;
+    const fwd = bodyForward(/Leg$/.test(upper));
+    let R = Math.min(T.distanceTo(S), L * 0.999);
+    // 前か後ろから見ているときは、根元の近く（体の中）に来ないよう、腕・脚の長さの 7 割より遠くの前に出す
+    if (Math.abs(D.dot(fwd)) > 0.6) R = Math.max(R, L * 0.7);
+    const OS = O.clone().sub(S);
+    const b = D.dot(OS), c = OS.lengthSq() - R * R;
+    const disc = b * b - c;
+    if (disc < 0) return T;
+    let best = T, bestF = -Infinity;
+    for (const t of [-b - Math.sqrt(disc), -b + Math.sqrt(disc)]) {
+      if (t <= 0) continue;
+      const P = O.clone().addScaledVector(D, t);
+      const f = P.clone().sub(S).dot(fwd);
+      if (f > bestF) { bestF = f; best = P; }
+    }
+    return best;
+  }
+
+  /** 印をマウスの位置（画面に平行な面の上）へ動かす */
+  function dragTo(name, cx, cy) {
+    const end = tipPos(name);
+    if (!end) return;
+    const r = canvas.getBoundingClientRect();
+    raycaster.setFromCamera(new THREE.Vector2(((cx - r.left) / r.width) * 2 - 1, -((cy - r.top) / r.height) * 2 + 1), camera);
+    const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(camera.getWorldDirection(new THREE.Vector3()), end);
+    const T = raycaster.ray.intersectPlane(plane, new THREE.Vector3());
+    if (!T) return;
+    // ドラッグの間は床に着け直さない（足の高さが変わると体ごと上下して、印がマウスから離れるため）。離したときに着け直す
+    const up = ikLimb(name);
+    if (up) reach(up, name, frontPoint(up, name, T));
+    else aim(name, T);
     E.drag.moved = true;
-    setBone(name, degOf(q), false);
+    V.pose = 'edit';
+    V.vpd = null;
+    updateStructure();
+    rt.scene = true;
+    V.dirty = true;
+    if (E.cb) E.cb({ selected: E.sel, bones: V.bones, live: true });
   }
 
   function repose() {
@@ -1570,6 +1670,10 @@ export function createFigureView({ canvas, statusEl = null }) {
     // ---- ポーズを作る ----
     setEditing,
     get editing() { return E.on; },
+    /** モデルに指の骨があるか（手の形を選べるか） */
+    get hasFingers() { return !!V.rig && Figure.FINGER_BONES.some((n) => V.rig.has(n)); },
+    /** 手首・足首の印で、腕・脚ごと動かす（IK）か */
+    setIk(on) { E.ik = !!on; },
     /** モデルにある関節（作れるもの） */
     get joints() { return editable(); },
     select,
@@ -1630,6 +1734,16 @@ export function createFigureView({ canvas, statusEl = null }) {
     /** テスト用 */
     _bone(name) { const p = bonePos(name); return p ? [p.x, p.y, p.z] : null; },
     _redraw() { V.dirty = true; },
+    /** テスト用：関節を、決まった向き（dir）と距離から見る */
+    _focus(name, dir, dist) {
+      const p = bonePos(name);
+      if (!p) return false;
+      controls.target.copy(p);
+      camera.position.copy(p).add(new THREE.Vector3(...dir).normalize().multiplyScalar(dist));
+      controls.update();
+      V.dirty = true;
+      return true;
+    },
     /** テスト用：材質の名前と、顔・髪として扱うか */
     _materials() { const out = []; if (V.rig) V.rig.root.traverse((o) => { if (o.isMesh && orig.has(o)) [].concat(orig.get(o)).forEach((m) => out.push([m.name, isFacePart(m) ? 'face' : isHairPart(m) ? 'hair' : ''])); }); return out; },
     _state() { return { quality: V.quality, controls: V.controls, look: V.look, rt: rtRunning(), samples: rt.tracer ? Math.floor(rt.tracer.samples) : 0, rtFailed: rt.failed, target: controls.target.toArray(), cam: camera.position.toArray(), buttons: { ...controls.mouseButtons } }; },

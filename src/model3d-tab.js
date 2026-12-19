@@ -7,7 +7,7 @@
 const Model3DTab = (() => {
   const KEY = 'oekaki-m3d-prefs';
   const L = FigureLib;
-  const D = { model: 'study', pose: 'stand', look: 'color', lens: 50, structure: false, yaw: 25, pitch: 8, light: -40 };
+  const D = { model: 'study', pose: 'stand', look: 'color', lens: 50, structure: false, yaw: 25, pitch: 8, light: -40, ik: true };
   let P = { ...D };
   try { P = { ...D, ...(JSON.parse(localStorage.getItem(KEY) || '{}') || {}) }; } catch (_) { /* 壊れていたら初めから */ }
   let saveT = null;
@@ -237,12 +237,18 @@ const Model3DTab = (() => {
   const AXES = ['x', 'y', 'z'];
   $('#m3d-axes').innerHTML = AXES.map((a) => `<label class="m3d-axis"><span id="m3d-ax-${a}-l"></span><input type="range" id="m3d-ax-${a}" min="-180" max="180" step="1"><output id="m3d-ax-${a}-v"></output></label>`).join('');
 
+  const SIDES = ['left', 'right'];
+  const handOptions = () => '<option value="">（そのまま）</option>' + Figure.HANDS.map((h) => `<option value="${h.id}" title="${esc(h.tip)}">${esc(h.label)}</option>`).join('');
+  SIDES.forEach((s) => { $(`#m3d-hand-${s}`).innerHTML = handOptions(); });
+  $('#m3d-ik').checked = P.ik !== false;
+
   /** 編集を始める（今のポーズが自分のポーズなら、それを直す） */
   function startEditing() {
     const my = L.findMyPose(P.pose);
     editKey = my ? my.key : null;
     $('#m3d-pose-name').value = my ? my.name : '';
     unsaved = false;
+    G().setIk(P.ik !== false);
     G().setEditing(true);
     fillJoints();
     renderEdit();
@@ -278,6 +284,14 @@ const Model3DTab = (() => {
     });
     for (const id of ['#m3d-twist-l', '#m3d-twist-r', '#m3d-joint-reset']) $(id).disabled = !sel;
     $('#m3d-mirror').disabled = !/^(left|right)/.test(sel);
+    const b = G().bones;
+    const fingers = G().hasFingers;
+    SIDES.forEach((s) => {
+      const sel = $(`#m3d-hand-${s}`);
+      sel.disabled = !fingers;
+      sel.title = fingers ? '' : 'このモデルには指の骨がありません';
+      if (document.activeElement !== sel) sel.value = fingers ? Figure.handShapeOf(b, s) : '';
+    });
     $('#m3d-pose-saveas').hidden = !editKey;
     $('#m3d-pose-del').hidden = !editKey;
     $('#m3d-pose-save').textContent = editKey ? '上書き保存' : '保存';
@@ -312,6 +326,14 @@ const Model3DTab = (() => {
     const side = (/^(left|right)/.exec(G().selected) || [])[1];
     if (side) replaceBones(Figure.mirrorSide(G().bones, side));
   });
+  SIDES.forEach((s) => {
+    $(`#m3d-hand-${s}`).addEventListener('change', (e) => {
+      if (!e.target.value) return;
+      replaceBones(Figure.withHand(G().bones, s, e.target.value));
+      e.target.blur();
+    });
+  });
+  $('#m3d-ik').addEventListener('change', (e) => { P.ik = e.target.checked; save(); G().setIk(P.ik); });
   $('#m3d-flip').addEventListener('click', () => replaceBones(Figure.mirrorAll(G().bones)));
   $('#m3d-from-stand').addEventListener('click', () => replaceBones(Figure.boneRotations(Figure.POSE.stand)));
   $('#m3d-from-t').addEventListener('click', () => replaceBones({}));

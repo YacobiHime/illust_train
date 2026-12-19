@@ -155,6 +155,11 @@
           <div id="m3d-edit" class="m3d-edit" hidden>
             <div class="m3d-edit-head"><b>ポーズを作る</b><span class="spacer"></span><button id="m3d-edit-close" class="small ghost" title="ポーズを作るのを終わる">終わる</button></div>
             <p class="m3d-edit-help">印をドラッグして手足や体を動かす（青＝モデルの左・赤＝右・緑＝真ん中）。選んだ関節はつまみで細かく。</p>
+            <label class="m3d-edit-check" title="オン：手首・足首の印をドラッグすると、ひじ・ひざが自動で曲がって手足の先がついてくる。オフ：前腕・すねだけが回る"><input type="checkbox" id="m3d-ik" checked> 手首・足首で腕・脚ごと動かす</label>
+            <div class="m3d-hands">
+              <label title="左手（モデルから見て）の形">左手 <select id="m3d-hand-left"></select></label>
+              <label title="右手（モデルから見て）の形">右手 <select id="m3d-hand-right"></select></label>
+            </div>
             <select id="m3d-joint" title="動かす関節"></select>
             <div id="m3d-axes" class="m3d-axes"></div>
             <div class="m3d-edit-row">

@@ -124,8 +124,80 @@ const Figure = (() => {
       [`${s}UpperLeg`]: 'hips', [`${s}LowerLeg`]: `${s}UpperLeg`, [`${s}Foot`]: `${s}LowerLeg`, [`${s}Toes`]: `${s}Foot`,
     });
   }
+  // 指（VRM 1.0 の名前）。親指は 中手（Metacarpal）・基節（Proximal）・末節（Distal）、ほかの指は 基節・中節（Intermediate）・末節
+  const FINGERS = ['Thumb', 'Index', 'Middle', 'Ring', 'Little'];
+  const FINGER_PARTS = { Thumb: ['Metacarpal', 'Proximal', 'Distal'], Index: ['Proximal', 'Intermediate', 'Distal'] };
+  const partsOf = (f) => FINGER_PARTS[f] || FINGER_PARTS.Index;
+  const FINGER_BONES = [];
+  for (const s of ['left', 'right']) {
+    for (const f of FINGERS) {
+      let parent = `${s}Hand`;
+      for (const part of partsOf(f)) {
+        const n = `${s}${f}${part}`;
+        BONE_PARENT[n] = parent;
+        FINGER_BONES.push(n);
+        parent = n;
+      }
+    }
+  }
   const BONE_NAMES = Object.keys(BONE_PARENT);
+  /** 印やつまみで動かす骨（指は「手の形」で選ぶので入れない） */
+  const BODY_BONES = BONE_NAMES.filter((n) => !FINGER_BONES.includes(n));
   const MY = 'my:'; // 自分のポーズの印（'my:' + key）
+
+  // ---- 手の形 ----
+  // 左手で書く（右手は左右反転して使う）。T ポーズで指は +X を向き、手のひらは下（−Y）。
+  // 指を曲げる（握る）のは z −、指を開く（人さし指側へ）は y −。
+  // 親指は前（+Z）向き：y ＋ で指の方へ寄り、z − で手のひらの方へ曲がる（画面で見て合わせた値）
+  const curl = (p, i, d, spread = 0) => ({ Proximal: [0, spread, -p], Intermediate: [0, 0, -i], Distal: [0, 0, -d] });
+  const thumb = (m, p, d) => ({ Metacarpal: m, Proximal: p, Distal: d });
+  const FIST = curl(80, 95, 55);
+  const FIST_THUMB = thumb([15, 40, -15], [0, 20, -20], [0, 30, 0]); // 握った指の前に回す
+  const HANDS = [
+    { id: 'relax', label: '力を抜いた手', tip: '指が少しずつ曲がった、ふだんの手',
+      f: { Thumb: thumb([8, 18, -5], [0, 8, -8], [0, 10, 0]), Index: curl(12, 18, 10, -3), Middle: curl(18, 24, 12), Ring: curl(24, 30, 14, 3), Little: curl(30, 34, 16, 7) } },
+    { id: 'open', label: 'パー', tip: '指をのばして開いた手',
+      f: { Thumb: thumb([0, -10, 0], [0, 0, 0], [0, 0, 0]), Index: curl(0, 0, 0, -10), Middle: curl(0, 0, 0, -2), Ring: curl(0, 0, 0, 6), Little: curl(0, 0, 0, 15) } },
+    { id: 'fist', label: 'グー', tip: '握った手。親指は人さし指と中指の上',
+      f: { Thumb: FIST_THUMB, Index: FIST, Middle: FIST, Ring: FIST, Little: FIST } },
+    { id: 'point', label: '指さし', tip: '人さし指だけのばす',
+      f: { Thumb: thumb([15, 35, -15], [0, 15, -18], [0, 25, 0]), Index: curl(0, 0, 0, -2), Middle: FIST, Ring: FIST, Little: FIST } },
+    { id: 'peace', label: 'ピース', tip: '人さし指と中指をのばして開く',
+      f: { Thumb: FIST_THUMB, Index: curl(0, 0, 0, -10), Middle: curl(0, 0, 0, 8), Ring: FIST, Little: FIST } },
+    { id: 'hold', label: '物を持つ', tip: '棒やコップを持つくらいに丸めた手',
+      f: { Thumb: thumb([15, 28, -10], [0, 12, -12], [0, 18, 0]), Index: curl(45, 50, 30, -2), Middle: curl(50, 55, 30), Ring: curl(55, 60, 32, 2), Little: curl(60, 62, 34, 4) } },
+    { id: 'flat', label: 'まっすぐ', tip: '指をそろえてのばした手（T ポーズと同じ）', f: {} },
+  ];
+  const HAND = Object.fromEntries(HANDS.map((h) => [h.id, h]));
+  /** 手の形 id の、片手（'left' / 'right'）の指の骨 → [x,y,z]（その手の指の骨は全部入れる。動かさない骨は [0,0,0]） */
+  function handBones(id, side) {
+    const h = HAND[id];
+    if (!h) return null;
+    const out = {};
+    for (const f of FINGERS) {
+      for (const part of partsOf(f)) {
+        const r = (h.f[f] && h.f[f][part]) || [0, 0, 0];
+        out[`${side}${f}${part}`] = side === 'left' ? r.slice() : mirror(r);
+      }
+    }
+    return out;
+  }
+  /** ポーズの片手の指が、どの手の形か（どれでもなければ ''） */
+  function handShapeOf(bones, side) {
+    const b = bones || {};
+    const near = (a, c) => a.every((v, i) => Math.abs(v - c[i]) < 0.6);
+    for (const h of HANDS) {
+      const want = handBones(h.id, side);
+      if (Object.entries(want).every(([n, r]) => near(b[n] || [0, 0, 0], r))) return h.id;
+    }
+    return '';
+  }
+  /** ポーズの片手の指を、手の形にする */
+  function withHand(bones, side, id) {
+    const hb = handBones(id, side);
+    if (!hb) return cleanBones(bones);
+    return cleanBones({ ...bones, ...hb });
+  }
 
   // 関節の名前と、つまみ（x・y・z）が何をするか。twist はひねる軸（T ポーズでの骨の向き）
   const BODY = ['前後に曲げる', '左右を向く', '横にかしげる'];
@@ -393,7 +465,7 @@ const Figure = (() => {
     POSES, POSE, LEVELS, LENSES, SCORES, TAGS, TAG, SHOWS, MEMORY_MS, MODELS, CONTROLS, QUALITY,
     mirror, boneRotations, lensFov, randomView, pickPose, describe, cleanTags, cleanRecord, summary,
     controlsOf, controlsHelp, qualityOf, cleanViewSettings, LIGHTS, lightPresetOf,
-    BONE_PARENT, BONE_NAMES, MY, jointInfo, wrapDeg, cleanBones, mirrorSide, mirrorAll, cleanUserPose,
+    BONE_PARENT, BONE_NAMES, BODY_BONES, FINGER_BONES, HANDS, HAND, handBones, handShapeOf, withHand, MY, jointInfo, wrapDeg, cleanBones, mirrorSide, mirrorAll, cleanUserPose,
   };
 })();
 
