@@ -1,6 +1,7 @@
 'use strict';
 // 3D モデルまわりで、お手本窓（figure-ui.js）とメイン窓の「3Dモデル」タブ（model3d-tab.js）が共有するもの：
 //   ・自分で読み込んだモデル・VPD の一覧（ファイルの場所だけを覚える。ファイルは読むだけで、コピーも書き換えもしない）
+//   ・自分で作ったポーズ（関節の角度だけ。どのモデルにも当てられる）
 //   ・見方の設定（操作方法・画質・光の高さ・輪郭線）
 //   ・利用条件の表示
 // どちらも localStorage に置く（同じ源なので2つの窓で共有できる。片方で変えると storage イベントでもう片方に届く）。
@@ -12,6 +13,7 @@ const FigureLib = (() => {
   const OLD_KEY = 'oekaki-ref-prefs'; // 前はお手本窓の設定の中（P.figure.models / vpds）に置いていた
   const BUNDLED = { study: '素体', uniform: '制服' };
   const MAX_FILES = 40;
+  const MAX_POSES = 200;
   const KINDS = ['vrm', 'pmx', 'pmd'];
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const errText = (e) => (e && e.message ? e.message : String(e));
@@ -31,6 +33,12 @@ const FigureLib = (() => {
       .slice(-MAX_FILES);
   }
 
+  function cleanPoses(list) {
+    if (!Array.isArray(list)) return [];
+    const seen = new Set();
+    return list.map(Figure.cleanUserPose).filter((p) => p && !seen.has(p.key) && seen.add(p.key)).slice(-MAX_POSES);
+  }
+
   function read(key) {
     try { return JSON.parse(localStorage.getItem(key) || 'null'); } catch (_) { return null; }
   }
@@ -44,17 +52,37 @@ const FigureLib = (() => {
     if (!l) {
       const old = read(OLD_KEY);
       const f = (old && old.figure) || {};
-      l = { models: cleanModels(f.models), vpds: cleanVpds(f.vpds) };
+      l = { models: cleanModels(f.models), vpds: cleanVpds(f.vpds), poses: [] };
       write(LIB_KEY, l);
     }
-    return { models: cleanModels(l.models), vpds: cleanVpds(l.vpds) };
+    return { models: cleanModels(l.models), vpds: cleanVpds(l.vpds), poses: cleanPoses(l.poses) };
   }
-  const saveLib = (l) => write(LIB_KEY, { models: cleanModels(l.models), vpds: cleanVpds(l.vpds) });
+  const saveLib = (l) => write(LIB_KEY, { models: cleanModels(l.models), vpds: cleanVpds(l.vpds), poses: cleanPoses(l.poses) });
 
   const models = () => lib().models;
   const vpds = () => lib().vpds;
   const findModel = (key) => models().find((m) => m.key === key) || null;
   const findVpd = (val) => (String(val).startsWith('vpd:') ? vpds().find((v) => 'vpd:' + v.key === val) || null : null);
+  const myPoses = () => lib().poses;
+  /** 'my:' + key の自分のポーズ（無ければ null） */
+  const findMyPose = (val) => (String(val).startsWith(Figure.MY) ? myPoses().find((p) => Figure.MY + p.key === val) || null : null);
+  /** ポーズを保存する。key を渡すとそのポーズを上書きする。保存したもの（整えた形）を返す */
+  function saveMyPose(name, bones, key = null) {
+    const l = lib();
+    const old = key ? l.poses.find((p) => p.key === key) : null;
+    const p = Figure.cleanUserPose({ key: old ? old.key : newKey(), name, bones });
+    if (!p) throw new Error('ポーズの名前を入れてください');
+    if (!old && l.poses.length >= MAX_POSES) throw new Error(`保存できるポーズは ${MAX_POSES} こまでです。使わないものを消してください`);
+    if (old) Object.assign(old, p);
+    else l.poses.push(p);
+    saveLib(l);
+    return p;
+  }
+  function removeMyPose(key) {
+    const l = lib();
+    l.poses = l.poses.filter((p) => p.key !== key);
+    saveLib(l);
+  }
   const isCustom = (key) => !BUNDLED[key];
   const hasModel = (key) => !!(BUNDLED[key] || findModel(key));
   /** 3D 側に渡す形：同梱なら名前、読み込んだものなら { key, path } */
@@ -116,7 +144,9 @@ const FigureLib = (() => {
   }
   function poseOptions() {
     const vs = vpds();
+    const my = myPoses();
     return Figure.POSES.map((p) => `<option value="${p.id}">${esc(p.label)}</option>`).join('')
+      + (my.length ? `<optgroup label="自分のポーズ">${my.map((p) => `<option value="${Figure.MY}${esc(p.key)}">${esc(p.name)}</option>`).join('')}</optgroup>` : '')
       + (vs.length ? `<optgroup label="読み込んだポーズ（VPD）">${vs.map((v) => `<option value="vpd:${esc(v.key)}">${esc(v.name)}</option>`).join('')}</optgroup>` : '')
       + '<option value="__addvpd">＋ ポーズ（VPD）を読み込む…</option>';
   }
@@ -127,8 +157,11 @@ const FigureLib = (() => {
   const poseLabel = (val, G3) => {
     const v = G3 && G3.vpdActive && findVpd(val);
     if (v) return `${v.name}（VPD）`;
-    const p = Figure.POSE[G3 ? G3.pose : val] || Figure.POSE.stand;
-    return p.label;
+    const id = G3 ? G3.pose : val;
+    if (id === 'edit') return '作っているポーズ';
+    const my = findMyPose(id);
+    if (my) return my.name;
+    return (Figure.POSE[id] || Figure.POSE.stand).label;
   };
 
   // ---------- 利用条件 ----------
@@ -183,7 +216,7 @@ const FigureLib = (() => {
 
   return {
     BUNDLED, esc, errText,
-    models, vpds, findModel, findVpd, isCustom, hasModel, specOf,
+    models, vpds, findModel, findVpd, isCustom, hasModel, specOf, myPoses, findMyPose, saveMyPose, removeMyPose,
     addModelPath, renameModel, removeModel, addVpdPath, pickModelFile, pickVpdFile, nameFromInfo,
     modelOptions, poseOptions, lensOptions, controlsOptions, qualityOptions, lightOptions, poseLabel, termsHtml,
     settings, saveSettings, onChange,

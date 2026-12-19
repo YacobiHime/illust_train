@@ -28,7 +28,7 @@ const Model3DTab = (() => {
     $('#m3d-lightp').value = Figure.lightPresetOf(P.light, st.lightHeight);
     $('#m3d-model').value = P.model;
     $('#m3d-terms-btn').hidden = !L.isCustom(P.model);
-    $('#m3d-pose').value = Figure.POSE[P.pose] || L.findVpd(P.pose) ? P.pose : 'stand';
+    $('#m3d-pose').value = Figure.POSE[P.pose] || L.findVpd(P.pose) || L.findMyPose(P.pose) ? P.pose : 'stand';
     $('#m3d-look').value = P.look;
     $('#m3d-lens').value = String(P.lens);
     $('#m3d-quality').value = st.quality;
@@ -53,6 +53,8 @@ const Model3DTab = (() => {
 
   /** 選んであるポーズを当てる（VPD を使えないモデルなら、組み込みのポーズに戻す） */
   async function applyPose(val, loud = true) {
+    const my = L.findMyPose(val);
+    if (my) { G().setBones(my.bones, val); return true; }
     const v = L.findVpd(val);
     if (!v) {
       const id = Figure.POSE[val] ? val : 'stand';
@@ -92,7 +94,8 @@ const Model3DTab = (() => {
     if (first) G().setView({ yaw: P.yaw, pitch: P.pitch, lens: P.lens, light: P.light, zoom: 1 });
     try {
       await G().setModel(L.specOf(P.model));
-      await applyPoseOrStand();
+      // 作っている途中の形は、モデルを替えてもそのまま（figure3d が前の角度を当て直す）
+      if (!(editing() && G().pose === 'edit')) await applyPoseOrStand();
     } catch (e) {
       toast(`モデルを読み込めませんでした：${L.errText(e)}`);
       if (L.isCustom(P.model)) {
@@ -176,7 +179,7 @@ const Model3DTab = (() => {
   $('#m3d-pose').addEventListener('change', async (e) => {
     if (e.target.value === '__addvpd') { addVpd(); return; }
     const val = e.target.value;
-    if (ready() && await applyPose(val)) { P.pose = val; save(); }
+    if (ready() && await applyPose(val)) { P.pose = val; save(); if (editing()) startEditing(); }
     fill();
     renderInfo();
   });
@@ -208,6 +211,7 @@ const Model3DTab = (() => {
     Object.assign(P, { pose, yaw: v.yaw, pitch: v.pitch, lens: v.lens, light: v.light });
     save();
     fill();
+    if (editing()) startEditing();
     renderInfo();
   });
   $('#m3d-front').addEventListener('click', () => {
@@ -226,7 +230,145 @@ const Model3DTab = (() => {
   $('#m3d-terms-ok').addEventListener('click', closeTerms);
   $('#m3d-terms-cancel').addEventListener('click', removeCurrent);
 
+  // ---------- ポーズを作る ----------
+  // 作るのは figure3d.js（関節の印・ドラッグ・元に戻す）。ここはつまみ・保存・名前
+  let editKey = null, unsaved = false, delArmed = false;
+  const editing = () => ready() && G().editing;
+  const AXES = ['x', 'y', 'z'];
+  $('#m3d-axes').innerHTML = AXES.map((a) => `<label class="m3d-axis"><span id="m3d-ax-${a}-l"></span><input type="range" id="m3d-ax-${a}" min="-180" max="180" step="1"><output id="m3d-ax-${a}-v"></output></label>`).join('');
+
+  /** 編集を始める（今のポーズが自分のポーズなら、それを直す） */
+  function startEditing() {
+    const my = L.findMyPose(P.pose);
+    editKey = my ? my.key : null;
+    $('#m3d-pose-name').value = my ? my.name : '';
+    unsaved = false;
+    G().setEditing(true);
+    fillJoints();
+    renderEdit();
+    $('#m3d-edit').hidden = false;
+    $('#m3d-edit-btn').classList.add('primary');
+  }
+  function stopEditing() {
+    if (ready()) G().setEditing(false);
+    $('#m3d-edit').hidden = true;
+    $('#m3d-edit-btn').classList.remove('primary');
+    if (unsaved) toast('保存していない形は、ポーズを選び直すと消えます');
+    renderInfo();
+  }
+  function fillJoints() {
+    const js = G().joints;
+    $('#m3d-joint').innerHTML = '<option value="">関節を選ぶ（印をクリック）</option>' + js.map((n) => `<option value="${n}">${esc(Figure.jointInfo(n).label)}</option>`).join('');
+  }
+  /** つまみ・ボタンを、選んでいる関節と今の角度に合わせる */
+  function renderEdit() {
+    if (!ready()) return;
+    const sel = G().selected;
+    const info = sel ? Figure.jointInfo(sel) : null;
+    const rot = (sel && G().bones[sel]) || [0, 0, 0];
+    if ($('#m3d-joint').options.length !== G().joints.length + 1) fillJoints();
+    $('#m3d-joint').value = sel;
+    $('#m3d-axes').classList.toggle('off', !sel);
+    AXES.forEach((a, i) => {
+      const inp = $(`#m3d-ax-${a}`);
+      inp.disabled = !sel;
+      if (document.activeElement !== inp) inp.value = String(Math.round(rot[i]));
+      $(`#m3d-ax-${a}-v`).textContent = `${Math.round(rot[i])}°`;
+      $(`#m3d-ax-${a}-l`).textContent = info ? info.axes[i] : ['前後', '左右', '横'][i];
+    });
+    for (const id of ['#m3d-twist-l', '#m3d-twist-r', '#m3d-joint-reset']) $(id).disabled = !sel;
+    $('#m3d-mirror').disabled = !/^(left|right)/.test(sel);
+    $('#m3d-pose-saveas').hidden = !editKey;
+    $('#m3d-pose-del').hidden = !editKey;
+    $('#m3d-pose-save').textContent = editKey ? '上書き保存' : '保存';
+    if (!delArmed) $('#m3d-pose-del').textContent = '消す';
+  }
+  const changed = () => { unsaved = true; };
+
+  $('#m3d-edit-btn').addEventListener('click', () => {
+    if (!ready() || !G().info) return;
+    if (editing()) stopEditing();
+    else startEditing();
+  });
+  $('#m3d-edit-close').addEventListener('click', stopEditing);
+  $('#m3d-joint').addEventListener('change', (e) => G().select(e.target.value));
+  AXES.forEach((a) => {
+    const inp = $(`#m3d-ax-${a}`);
+    inp.addEventListener('pointerdown', () => G().checkpoint());
+    inp.addEventListener('keydown', (e) => { if (!e.repeat) G().checkpoint(); });
+    inp.addEventListener('input', () => {
+      const sel = G().selected;
+      if (!sel) return;
+      G().setBone(sel, AXES.map((b) => Number($(`#m3d-ax-${b}`).value)));
+      changed();
+    });
+  });
+  $('#m3d-twist-l').addEventListener('click', () => { G().twist(G().selected, 10); changed(); });
+  $('#m3d-twist-r').addEventListener('click', () => { G().twist(G().selected, -10); changed(); });
+  $('#m3d-joint-reset').addEventListener('click', () => { G().checkpoint(); G().setBone(G().selected, [0, 0, 0]); changed(); });
+  /** 形をまとめて替える（元に戻せるように、先に今の形を覚える） */
+  const replaceBones = (bones) => { G().checkpoint(); G().setBones(bones, 'edit'); changed(); };
+  $('#m3d-mirror').addEventListener('click', () => {
+    const side = (/^(left|right)/.exec(G().selected) || [])[1];
+    if (side) replaceBones(Figure.mirrorSide(G().bones, side));
+  });
+  $('#m3d-flip').addEventListener('click', () => replaceBones(Figure.mirrorAll(G().bones)));
+  $('#m3d-from-stand').addEventListener('click', () => replaceBones(Figure.boneRotations(Figure.POSE.stand)));
+  $('#m3d-from-t').addEventListener('click', () => replaceBones({}));
+  $('#m3d-undo').addEventListener('click', () => { G().undo(); changed(); });
+  document.addEventListener('keydown', (e) => {
+    if (!editing() || !(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 'z') return;
+    if (e.target && /^(INPUT|TEXTAREA)$/.test(e.target.tagName) && e.target.type === 'text') return;
+    e.preventDefault();
+    G().undo();
+  });
+
+  function savePose(asNew) {
+    const name = $('#m3d-pose-name').value.trim();
+    if (!name) { toast('ポーズの名前を入れてください'); $('#m3d-pose-name').focus(); return; }
+    let p;
+    try { p = L.saveMyPose(name, G().bones, asNew ? null : editKey); } catch (e) { toast(L.errText(e)); return; }
+    editKey = p.key;
+    unsaved = false;
+    P.pose = Figure.MY + p.key;
+    save();
+    G().setBones(p.bones, P.pose);
+    fill();
+    renderEdit();
+    renderInfo();
+    toast(`「${p.name}」を保存しました。ポーズの一覧（お手本窓も）から選べます`);
+  }
+  $('#m3d-pose-save').addEventListener('click', () => savePose(false));
+  $('#m3d-pose-saveas').addEventListener('click', () => savePose(true));
+  $('#m3d-pose-name').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); savePose(false); } });
+  $('#m3d-pose-del').addEventListener('click', () => {
+    if (!editKey) return;
+    if (!delArmed) {
+      delArmed = true;
+      $('#m3d-pose-del').textContent = '本当に消す';
+      setTimeout(() => { delArmed = false; renderEdit(); }, 3000);
+      return;
+    }
+    delArmed = false;
+    const my = L.findMyPose(Figure.MY + editKey);
+    L.removeMyPose(editKey);
+    editKey = null;
+    unsaved = true; // 形は残っているが、保存したものは無くなった
+    if (P.pose.startsWith(Figure.MY)) { P.pose = 'stand'; save(); }
+    G().setBones(G().bones, 'edit');
+    fill();
+    renderEdit();
+    renderInfo();
+    toast(`「${my ? my.name : 'ポーズ'}」を消しました（今の形は残っています）`);
+  });
+
   function hook() {
+    G().onEdit((st) => {
+      if (!editing()) return;
+      if (G().pose === 'edit') unsaved = true;
+      renderEdit();
+      if (!st.live) renderInfo();
+    });
     G().onChange((v) => {
       Object.assign(P, { yaw: v.yaw, pitch: v.pitch, lens: v.lens, light: v.light });
       save();

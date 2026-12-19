@@ -58,3 +58,34 @@ test('見方の設定は保存して読み直せる', () => {
   L.saveSettings({ controls: 'nope' });
   assert.strictEqual(L.settings().controls, 'standard');
 });
+
+test('自分のポーズ：保存・上書き・一覧・消す', () => {
+  const { L } = setup();
+  assert.deepStrictEqual(L.myPoses(), []);
+  const p = L.saveMyPose('手を振る', { rightUpperArm: [0, 0, -30], foo: [1, 1, 1] });
+  assert.deepStrictEqual(p.bones, { rightUpperArm: [0, 0, -30] });
+  assert.strictEqual(L.findMyPose('my:' + p.key).name, '手を振る');
+  assert.strictEqual(L.findMyPose(p.key), null);
+  assert.match(L.poseOptions(), /自分のポーズ/);
+  assert.strictEqual(L.poseLabel('my:' + p.key), '手を振る');
+  assert.strictEqual(L.poseLabel('x', { pose: 'edit', vpdActive: false }), '作っているポーズ');
+  const q = L.saveMyPose('手を大きく振る', { rightUpperArm: [0, 0, -60] }, p.key);
+  assert.strictEqual(q.key, p.key);
+  assert.strictEqual(L.myPoses().length, 1);
+  assert.deepStrictEqual(L.myPoses()[0].bones, { rightUpperArm: [0, 0, -60] });
+  assert.throws(() => L.saveMyPose('  ', {}));
+  L.saveMyPose('もう1つ', {});
+  assert.strictEqual(L.myPoses().length, 2);
+  L.removeMyPose(p.key);
+  assert.deepStrictEqual(L.myPoses().map((x) => x.name), ['もう1つ']);
+  assert.doesNotMatch(L.poseOptions(), /手を大きく振る/);
+});
+
+test('自分のポーズ：壊れた保存データは外す', () => {
+  const lib = { models: [], vpds: [], poses: [{ key: 'ok1', name: 'A', bones: {} }, { key: 'ok1', name: 'dup' }, { key: 'BAD!', name: 'x' }, null, { key: 'ok2', name: '' }] };
+  const { L } = setup({ 'oekaki-3d-library': JSON.stringify(lib) });
+  assert.deepStrictEqual(L.myPoses().map((p) => p.name), ['A']);
+  // モデルを足しても自分のポーズは消えない
+  L.addModelPath('D:\\m\\a.vrm');
+  assert.strictEqual(L.myPoses().length, 1);
+});

@@ -125,6 +125,7 @@
           <select id="m3d-model" title="モデル"></select>
           <button id="m3d-terms-btn" class="small ghost" hidden title="読み込んだモデルの利用条件・コメントを見る">条件</button>
           <select id="m3d-pose" title="ポーズ"></select>
+          <button id="m3d-edit-btn" class="small" title="関節を動かして、自分のポーズを作る・保存する">ポーズを作る</button>
           <select id="m3d-look" title="見せ方">
             <option value="color">色つき</option>
             <option value="clay">粘土（明暗）</option>
@@ -151,6 +152,35 @@
           <canvas id="m3d-canvas"></canvas>
           <div id="m3d-loading" class="m3d-loading" hidden></div>
           <div id="m3d-info" class="m3d-info"></div>
+          <div id="m3d-edit" class="m3d-edit" hidden>
+            <div class="m3d-edit-head"><b>ポーズを作る</b><span class="spacer"></span><button id="m3d-edit-close" class="small ghost" title="ポーズを作るのを終わる">終わる</button></div>
+            <p class="m3d-edit-help">印をドラッグして手足や体を動かす（青＝モデルの左・赤＝右・緑＝真ん中）。選んだ関節はつまみで細かく。</p>
+            <select id="m3d-joint" title="動かす関節"></select>
+            <div id="m3d-axes" class="m3d-axes"></div>
+            <div class="m3d-edit-row">
+              <button id="m3d-twist-l" class="small" title="骨の向きを軸に、左回りにひねる（10度）">⟲ ひねる</button>
+              <button id="m3d-twist-r" class="small" title="骨の向きを軸に、右回りにひねる（10度）">ひねる ⟳</button>
+              <button id="m3d-joint-reset" class="small ghost" title="この関節を T ポーズの向きに戻す">戻す</button>
+            </div>
+            <div class="m3d-edit-row">
+              <button id="m3d-mirror" class="small" title="選んでいる側（左か右）の腕・脚の形を、反対側に左右反転してうつす">反対側も同じ形に</button>
+              <button id="m3d-flip" class="small ghost" title="ポーズ全体を鏡に映した形にする">左右反転</button>
+            </div>
+            <div class="m3d-edit-row">
+              <button id="m3d-undo" class="small" title="1つ前の形に戻す（Ctrl＋Z）">元に戻す</button>
+              <button id="m3d-from-stand" class="small ghost" title="「立つ」の形から作り直す">立つ形から</button>
+              <button id="m3d-from-t" class="small ghost" title="腕を横に伸ばした T ポーズから作り直す">T ポーズから</button>
+            </div>
+            <div class="m3d-edit-save">
+              <input id="m3d-pose-name" type="text" maxlength="40" placeholder="ポーズの名前（例：手を振る）">
+              <div class="m3d-edit-row">
+                <button id="m3d-pose-save" class="small primary" title="自分のポーズとして保存する。お手本窓のポーズの一覧にも出る">保存</button>
+                <button id="m3d-pose-saveas" class="small" hidden title="今の形を、別の名前の新しいポーズとして保存する">別のポーズとして保存</button>
+                <span class="spacer"></span>
+                <button id="m3d-pose-del" class="small ghost" hidden title="保存したこのポーズを消す">消す</button>
+              </div>
+            </div>
+          </div>
           <div id="m3d-terms" class="m3d-terms" hidden>
             <b>このモデルの利用条件</b>
             <div id="m3d-terms-body" class="f-terms-body"></div>

@@ -131,3 +131,48 @@ test('光のプリセット：id が重ならず、範囲の中で、向きと�
   assert.strictEqual(Figure.lightPresetOf(165 - 360, 30), 'back'); // -195° は 165° と同じ
   assert.strictEqual(Figure.lightPresetOf(10, 50), '');
 });
+
+test('自分のポーズ：ボーンのつながりは腰から全部たどれる', () => {
+  for (const name of Figure.BONE_NAMES) {
+    let n = name, steps = 0;
+    while (Figure.BONE_PARENT[n]) { n = Figure.BONE_PARENT[n]; assert.ok(++steps < 10, name); }
+    assert.strictEqual(n, 'hips', name);
+    assert.ok(Figure.jointInfo(name), name);
+    assert.strictEqual(Figure.jointInfo(name).axes.length, 3, name);
+  }
+  assert.strictEqual(Figure.jointInfo('leftLowerArm').label, '左ひじ');
+  assert.strictEqual(Figure.jointInfo('rightUpperLeg').label, '右太もも');
+  assert.strictEqual(Figure.jointInfo('nope'), null);
+  // 組み込みのポーズで使うボーンは、どれも作れる関節にある
+  for (const p of Figure.POSES) for (const b of Object.keys(Figure.boneRotations(p))) assert.ok(Figure.BONE_PARENT[b] !== undefined, `${p.id} ${b}`);
+});
+
+test('自分のポーズ：ボーンを整える（知らない名前・壊れた数を外し、角度を回して丸める）', () => {
+  const b = Figure.cleanBones({ head: [10.04, 0, 370], hips: [0, 0, 0], foo: [1, 2, 3], neck: [1, 'x', 2], leftHand: [1, 2], chest: ['5', -190, 180] });
+  assert.deepStrictEqual(b, { head: [10, 0, 10], chest: [5, 170, -180] });
+  assert.deepStrictEqual(Figure.cleanBones(null), {});
+  assert.strictEqual(Figure.wrapDeg(-180), -180);
+  assert.strictEqual(Figure.wrapDeg(540), -180);
+});
+
+test('自分のポーズ：左右反転してうつす', () => {
+  const b = { leftUpperArm: [10, 20, -60], leftLowerArm: [0, -30, 0], rightUpperArm: [1, 1, 1], rightHand: [5, 5, 5], head: [0, 10, 5] };
+  const m = Figure.mirrorSide(b, 'left');
+  assert.deepStrictEqual(m.rightUpperArm, [10, -20, 60]);
+  assert.deepStrictEqual(m.rightLowerArm, [0, 30, 0]);
+  assert.strictEqual(m.rightHand, undefined); // 左に無いものは右からも消える
+  assert.deepStrictEqual(m.leftUpperArm, [10, 20, -60]);
+  assert.deepStrictEqual(m.head, [0, 10, 5]);
+  const all = Figure.mirrorAll(b);
+  assert.deepStrictEqual(all.rightUpperArm, [10, -20, 60]);
+  assert.deepStrictEqual(all.leftUpperArm, [1, -1, -1]);
+  assert.deepStrictEqual(all.head, [0, -10, -5]);
+});
+
+test('自分のポーズ：保存する形を整える', () => {
+  assert.deepStrictEqual(Figure.cleanUserPose({ key: 'abc1', name: '  手を  振る ', bones: { head: [1, 2, 3] } }), { key: 'abc1', name: '手を 振る', bones: { head: [1, 2, 3] } });
+  assert.strictEqual(Figure.cleanUserPose({ key: 'abc', name: '' }), null);
+  assert.strictEqual(Figure.cleanUserPose({ key: 'A B', name: 'x' }), null);
+  assert.strictEqual(Figure.cleanUserPose(null), null);
+  assert.strictEqual(Figure.cleanUserPose({ key: 'k', name: 'x'.repeat(60) }).name.length, 40);
+});

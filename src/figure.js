@@ -115,6 +115,95 @@ const Figure = (() => {
     return out;
   }
 
+  // ---- 自分で作るポーズ ----
+  // ボーンのつながり（VRM の名前。親 → 子）。ポーズを作るとき、ドラッグの回転を親の向きから直すのに使う
+  const BONE_PARENT = { hips: null, spine: 'hips', chest: 'spine', upperChest: 'chest', neck: 'upperChest', head: 'neck' };
+  for (const s of ['left', 'right']) {
+    Object.assign(BONE_PARENT, {
+      [`${s}Shoulder`]: 'upperChest', [`${s}UpperArm`]: `${s}Shoulder`, [`${s}LowerArm`]: `${s}UpperArm`, [`${s}Hand`]: `${s}LowerArm`,
+      [`${s}UpperLeg`]: 'hips', [`${s}LowerLeg`]: `${s}UpperLeg`, [`${s}Foot`]: `${s}LowerLeg`, [`${s}Toes`]: `${s}Foot`,
+    });
+  }
+  const BONE_NAMES = Object.keys(BONE_PARENT);
+  const MY = 'my:'; // 自分のポーズの印（'my:' + key）
+
+  // 関節の名前と、つまみ（x・y・z）が何をするか。twist はひねる軸（T ポーズでの骨の向き）
+  const BODY = ['前後に曲げる', '左右を向く', '横にかしげる'];
+  const JOINT = {
+    hips: { label: '腰', axes: BODY, twist: [0, 1, 0] },
+    spine: { label: '背骨', axes: BODY, twist: [0, 1, 0] },
+    chest: { label: '胸', axes: BODY, twist: [0, 1, 0] },
+    upperChest: { label: '胸の上', axes: BODY, twist: [0, 1, 0] },
+    neck: { label: '首', axes: BODY, twist: [0, 1, 0] },
+    head: { label: '頭', axes: BODY, twist: [0, 1, 0] },
+    shoulder: { label: '肩', axes: ['ひねる', '前後に出す', '上げ下げ'], twist: [1, 0, 0] },
+    upperArm: { label: '二の腕', axes: ['前後に振る', '水平に振る', '上げ下げ'], twist: [1, 0, 0] },
+    lowerArm: { label: 'ひじ', axes: ['ひねる', '曲げる', '上下に曲げる'], twist: [1, 0, 0] },
+    hand: { label: '手首', axes: ['ひねる', '前後に曲げる', '上下に曲げる'], twist: [1, 0, 0] },
+    upperLeg: { label: '太もも', axes: ['前後に上げる', 'ひねる', '横に開く'], twist: [0, -1, 0] },
+    lowerLeg: { label: 'ひざ', axes: ['曲げる', 'ひねる', '横に曲げる'], twist: [0, -1, 0] },
+    foot: { label: '足首', axes: ['つま先を上げ下げ', '内・外に向ける', '横に傾ける'], twist: [0, 0, 1] },
+    toes: { label: 'つま先', axes: ['曲げる', '左右', '横に傾ける'], twist: [0, 0, 1] },
+  };
+  /** 関節の情報（名前・つまみの意味・ひねる軸）。左右があるものは「左ひじ」など（モデルから見た左右） */
+  function jointInfo(name) {
+    const m = /^(left|right)(\w)(\w*)$/.exec(name);
+    if (m) {
+      const j = JOINT[m[2].toLowerCase() + m[3]];
+      if (!j) return null;
+      const k = m[1] === 'left' ? 1 : -1;
+      return { label: (m[1] === 'left' ? '左' : '右') + j.label, axes: j.axes, twist: j.twist.map((v, i) => (i === 0 ? v * k : v)) };
+    }
+    return JOINT[name] ? { ...JOINT[name] } : null;
+  }
+
+  /** 角度を −180〜180 に回し、0.1度に丸める */
+  const wrapDeg = (v) => {
+    const r = ((((Number(v) + 180) % 360) + 360) % 360) - 180;
+    return Math.round(r * 10) / 10 || 0;
+  };
+  /** 保存したポーズのボーンを、知っている名前・正しい数だけにする（全部 0 の関節は省く） */
+  function cleanBones(b) {
+    const out = {};
+    if (!b || typeof b !== 'object') return out;
+    for (const name of BONE_NAMES) {
+      const r = b[name];
+      if (!Array.isArray(r) || r.length !== 3 || !r.every((v) => Number.isFinite(Number(v)))) continue;
+      const v = r.map(wrapDeg);
+      if (v.some((x) => x !== 0)) out[name] = v;
+    }
+    return out;
+  }
+  /** 片側（'left' か 'right'）の形を、反対側に左右反転してうつす */
+  function mirrorSide(bones, from) {
+    const to = from === 'left' ? 'right' : 'left';
+    const out = { ...bones };
+    for (const name of BONE_NAMES) {
+      if (!name.startsWith(to)) continue;
+      const src = from + name.slice(to.length);
+      if (bones[src]) out[name] = mirror(bones[src]);
+      else delete out[name];
+    }
+    return cleanBones(out);
+  }
+  /** 体の真ん中（腰・背骨・首・頭）の傾きとひねりを、左右反転する（全体を鏡に映した形） */
+  function mirrorAll(bones) {
+    const out = {};
+    for (const name of BONE_NAMES) {
+      const m = /^(left|right)(.*)$/.exec(name);
+      const src = m ? (m[1] === 'left' ? 'right' : 'left') + m[2] : name;
+      if (bones[src]) out[name] = mirror(bones[src]);
+    }
+    return cleanBones(out);
+  }
+  /** 自分のポーズ（{ key, name, bones }）を整える。おかしいものは null */
+  function cleanUserPose(p) {
+    if (!p || typeof p !== 'object' || typeof p.key !== 'string' || !/^[a-z0-9]{1,24}$/.test(p.key)) return null;
+    const name = String(p.name || '').replace(/\s+/g, ' ').trim().slice(0, 40);
+    if (!name) return null;
+    return { key: p.key, name, bones: cleanBones(p.bones) };
+  }
+
   // ---- 見る角度 ----
   // yaw：モデルを見る向き（0＝正面、90＝モデルの左側、180＝背中）
   // pitch：カメラの高さ（＋＝見下ろす、−＝見上げる）
@@ -304,6 +393,7 @@ const Figure = (() => {
     POSES, POSE, LEVELS, LENSES, SCORES, TAGS, TAG, SHOWS, MEMORY_MS, MODELS, CONTROLS, QUALITY,
     mirror, boneRotations, lensFov, randomView, pickPose, describe, cleanTags, cleanRecord, summary,
     controlsOf, controlsHelp, qualityOf, cleanViewSettings, LIGHTS, lightPresetOf,
+    BONE_PARENT, BONE_NAMES, MY, jointInfo, wrapDeg, cleanBones, mirrorSide, mirrorAll, cleanUserPose,
   };
 })();
 

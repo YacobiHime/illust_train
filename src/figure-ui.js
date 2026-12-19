@@ -31,7 +31,7 @@ const FigureUI = (() => {
     $('#f-lightp').value = Figure.lightPresetOf(f.light, L.settings().lightHeight);
     $('#f-model').value = f.model;
     $('#f-terms-btn').hidden = !isCustom(f.model);
-    $('#f-pose').value = Figure.POSE[f.pose] || findVpd(f.pose) ? f.pose : 'stand';
+    $('#f-pose').value = Figure.POSE[f.pose] || findVpd(f.pose) || L.findMyPose(f.pose) ? f.pose : 'stand';
     $('#f-look').value = f.look;
     $('#f-lens').value = String(f.lens);
     $('#f-structure').checked = !!f.structure;
@@ -88,6 +88,8 @@ const FigureUI = (() => {
   /** ポーズの選択（組み込みのポーズか、読み込んだ VPD）を当てる */
   async function applyPoseChoice(val, loud = true) {
     const G3 = window.Figure3D;
+    const my = L.findMyPose(val);
+    if (my) { G3.setBones(my.bones, val); return true; }
     const v = findVpd(val);
     if (!v) {
       const id = Figure.POSE[val] ? val : 'stand';
@@ -458,6 +460,8 @@ const FigureUI = (() => {
   // メイン窓で一覧や設定を変えたら、こちらにも反映する
   L.onChange((what) => {
     fill();
+    // 見ている自分のポーズがメイン窓で上書きされたら、当て直す
+    if (what === 'library' && ready() && F.phase === 'idle' && L.findMyPose(fp().pose)) applyPoseChoice(fp().pose, false);
     if (what === 'settings' && ready()) {
       const st = L.settings();
       window.Figure3D.setControls(st.controls);
