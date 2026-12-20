@@ -98,6 +98,36 @@ const FigureLib = (() => {
     saveLib(l);
   }
 
+  /** 自分のポーズの名前を変える */
+  function renameMyPose(key, name) {
+    const l = lib();
+    const p = l.poses.find((x) => x.key === key);
+    const n = String(name || '').replace(/\s+/g, ' ').trim().slice(0, 40);
+    if (!p || !n || p.name === n) return false;
+    p.name = n;
+    saveLib(l);
+    return true;
+  }
+  /** 自分のポーズをまとめて消す。消した数を返す */
+  function removeMyPoses(keys) {
+    const ks = new Set(keys);
+    const l = lib();
+    const before = l.poses.length;
+    l.poses = l.poses.filter((p) => !ks.has(p.key));
+    saveLib(l);
+    return before - l.poses.length;
+  }
+  /**
+   * ポーズの一覧（絵で選ぶ画面用）。{ value, name, group: 'builtin' | 'my' | 'vpd', bones（VPD は null）, tip }
+   */
+  function poseEntries() {
+    return [
+      ...Figure.POSES.map((p) => ({ value: p.id, name: p.label, group: 'builtin', bones: Figure.boneRotations(p), tip: p.tip || '' })),
+      ...myPoses().map((p) => ({ value: Figure.MY + p.key, key: p.key, name: p.name, group: 'my', bones: p.bones, tip: '' })),
+      ...vpds().map((v) => ({ value: 'vpd:' + v.key, name: v.name, group: 'vpd', bones: null, tip: 'PMX・PMD のモデルだけで使える VPD' })),
+    ];
+  }
+
   // ---------- 読み込んだ手の形 ----------
   const myHands = () => lib().hands;
   /** 手の形を覚える（同じ名前があれば上書き）。bones は左手の指 */
@@ -346,6 +376,7 @@ const FigureLib = (() => {
   return {
     BUNDLED, esc, errText,
     models, vpds, findModel, findVpd, isCustom, hasModel, specOf, myPoses, findMyPose, saveMyPose, removeMyPose,
+    renameMyPose, removeMyPoses, poseEntries,
     myHands, saveMyHand, removeMyHand, handBones, handShapeOf, handOptions, pickPoseFiles, importPoseFiles, importSummary,
     addModelPath, renameModel, removeModel, addVpdPath, pickModelFile, pickVpdFile, nameFromInfo,
     modelOptions, poseOptions, lensOptions, controlsOptions, qualityOptions, lightOptions, poseLabel, termsHtml,

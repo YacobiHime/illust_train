@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>お絵描き練習帳</title>
   <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="pose-gallery.css">
 </head>
 <body>
   <div id="app">
@@ -110,7 +111,7 @@
       <section class="page" id="page-lessons">
         <header class="page-head">
           <h1>レッスン</h1>
-          <span class="muted">終えた演習にチェックを入れると、ウォームアップの候補に加わります</span>
+          <span class="muted">「学ぶ」でクイズに答え、課題の時間に描いた量（絵から数えた数か、描いた時間）が目安に届くと、自動で完了になります。完了した演習はウォームアップの候補に加わります</span>
         </header>
         <div id="lesson-list"></div>
       </section>
@@ -125,6 +126,7 @@
           <select id="m3d-model" title="モデル"></select>
           <button id="m3d-terms-btn" class="small ghost" hidden title="読み込んだモデルの利用条件・コメントを見る">条件</button>
           <select id="m3d-pose" title="ポーズ"></select>
+          <button id="m3d-pose-list" class="small" title="ポーズを絵で見て選ぶ。自分のポーズの名前を変える・まとめて消すのもここ">一覧</button>
           <button id="m3d-edit-btn" class="small" title="関節を動かして、自分のポーズを作る・保存する">ポーズを作る</button>
           <select id="m3d-look" title="見せ方">
             <option value="color">色つき</option>
@@ -432,6 +434,13 @@
   </div>
 
   <!-- お手本の図 -->
+  <div id="learn-modal" class="modal" hidden>
+    <div class="fig-box learn-box">
+      <div class="card-head"><h2 id="learn-title"></h2><button class="small" data-action="learn-close">閉じる</button></div>
+      <div id="learn-body"></div>
+    </div>
+  </div>
+
   <div id="fig-modal" class="modal" hidden>
     <div class="fig-box">
       <div class="card-head"><h2 id="fig-title"></h2><button class="small" data-action="fig-close">閉じる</button></div>
@@ -467,6 +476,8 @@
   <div id="toast" class="toast" hidden></div>
 
   <script src="curriculum.js"></script>
+  <script src="knowledge.js"></script>
+  <script src="progress.js"></script>
   <script src="habit.js"></script>
   <script src="study.js"></script>
   <script src="fixed.js"></script>
@@ -478,6 +489,8 @@
   <script src="figure.js"></script>
   <script src="pose-import.js"></script>
   <script src="figure-lib.js"></script>
+  <script src="pose-thumb.js"></script>
+  <script src="pose-gallery.js"></script>
   <script src="backend.js"></script>
   <script src="inkcheck.js"></script>
   <script src="check.js"></script>

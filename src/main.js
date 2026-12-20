@@ -42,6 +42,7 @@ const defaultState = () => ({
     copy_dir: null, copy_group: '', copy_dirs: [], copy_sel: [],
     fixed_seeded: false,
     plan_min: 30,
+    progress_migrated: false,
   },
   completed: [],
   box_count: 0,
@@ -53,6 +54,7 @@ const defaultState = () => ({
   fixed_themes: [],
   head_drills: [],
   figure_drills: [],
+  ex_progress: {},
 });
 
 function normalize(s) {
@@ -70,7 +72,12 @@ function normalize(s) {
     fixed_themes: Array.isArray(s.fixed_themes) ? s.fixed_themes : [],
     head_drills: Array.isArray(s.head_drills) ? s.head_drills : [],
     figure_drills: Array.isArray(s.figure_drills) ? s.figure_drills : [],
+    ex_progress: s.ex_progress && typeof s.ex_progress === 'object' && !Array.isArray(s.ex_progress) ? s.ex_progress : {},
   };
+  // 前の版で手で付けた完了・箱の数を、進み具合に移す（1回だけ）。完了の一覧は進み具合から作り直す
+  Progress.migrate(out);
+  out.completed = Progress.completedIds(out, ALL_EX);
+  out.box_count = Progress.countOf(out, 'c250-boxes');
   // 模写用フォルダ：前の1つだけの設定（copy_dir・copy_group）を、いくつでもの形に移す
   const cf = Study.copyFolders(out.settings);
   out.settings.copy_dirs = cf.dirs;
@@ -96,7 +103,7 @@ function dayRecord(key) {
     S.days[key] = {
       checks: { warmup: false, drill: false, free: false, memo: false }, memo: '', warmup_picks: [], sessions: 0,
       gestures: 0, heads: 0, figures: 0, ok: false, draw_sec: 0, rest: false, quiet: false, mood_before: 0, mood_after: 0, next: '',
-      copy_offer: [], copy_rerolls: 0, copy_pick: '',
+      copy_offer: [], copy_rerolls: 0, copy_pick: '', drill_counts: {},
     };
   }
   return S.days[key];
@@ -131,10 +138,23 @@ const ALL_EX = CURRICULUM.flatMap((l) => l.exercises.map((e) => ({ ...e, lesson:
 const EX = Object.fromEntries(ALL_EX.map((e) => [e.id, e]));
 const isDone = (id) => S.completed.includes(id);
 
-function setDone(id, on) {
-  const i = S.completed.indexOf(id);
-  if (on && i < 0) S.completed.push(id);
-  if (!on && i >= 0) S.completed.splice(i, 1);
+/**
+ * 進み具合（progress.js）から、完了した演習の一覧と箱の数を作り直して保存する。
+ * 新しく完了した演習があれば知らせ、メニューを次の演習にする。quiet … 画面の描き直しを最小限にする（タイマーの途中）
+ */
+function progressChanged({ quiet = false } = {}) {
+  const before = new Set(S.completed);
+  S.completed = Progress.completedIds(S, ALL_EX);
+  S.box_count = Progress.countOf(S, 'c250-boxes');
+  const added = S.completed.filter((id) => !before.has(id));
+  save();
+  if (added.length) {
+    toast(`「${added.map((id) => EX[id].name).join('」「')}」が目安に届いたので、完了にしました。次の時間から、次の演習がメニューに出ます`);
+    if (timerIdle()) resetTimer();
+  }
+  renderExProgress();
+  if ($('#page-lessons').classList.contains('active') && (!quiet || added.length)) renderLessons();
+  if (added.length && timerIdle()) renderToday();
 }
 function lessonDone(l) {
   // 演習がすべて任意のレッスン（25テクスチャ）は、全部にチェックが付いたときだけ完了
@@ -142,7 +162,7 @@ function lessonDone(l) {
   return (required.length ? required : l.exercises).every((e) => isDone(e.id));
 }
 function lessonStarted(l) {
-  return l.exercises.some((e) => isDone(e.id)) || (l.id === 'c250' && S.box_count > 0);
+  return l.exercises.some((e) => isDone(e.id) || Progress.ratio(S, e) > 0 || learned(e.id));
 }
 function currentLesson() {
   return CURRICULUM.find((l) => !l.optional && !lessonDone(l)) || null;
@@ -151,15 +171,24 @@ function currentExercise() {
   const l = currentLesson();
   return l ? l.exercises.find((e) => !e.optional && !isDone(e.id)) : null;
 }
-function setBoxCount(n) {
-  S.box_count = Math.max(0, Math.min(9999, n));
-  setDone('c250-boxes', S.box_count >= 250);
+/** その演習の要点を、もう学んだか */
+const learned = (id) => !!(S.ex_progress[id] && (S.ex_progress[id].learned || S.ex_progress[id].legacy));
+
+/** 自由描きのおすすめ。頭・人体の組み立ては、その土台のレッスン（箱・ソーセージ型）を終えるまでは出さない */
+function freePlanToday(dow = new Date().getDay()) {
+  const plan = FREE_PLAN[dow];
+  const done = (lid) => lessonDone(CURRICULUM.find((l) => l.id === lid));
+  if (plan.needs && !done(plan.needs)) return FREE_BASIC;
+  return plan;
 }
 
 // ---------- ウォームアップくじ ----------
 function warmupCandidates() {
   const c = ALL_EX.filter((e) => e.warmup && isDone(e.id)).map((e) => e.id);
-  for (const f of WARMUP_FALLBACK) if (c.length < 2 && !c.includes(f)) c.push(f);
+  // まだ足りないときの候補（重ね線・ゴースティング線）は、今の課題までにたどり着いたものだけ（先の演習は出さない）
+  const cur = currentExercise();
+  const reached = (id) => !cur || ALL_EX.findIndex((e) => e.id === id) <= ALL_EX.findIndex((e) => e.id === cur.id);
+  for (const f of WARMUP_FALLBACK) if (c.length < 2 && !c.includes(f) && reached(f)) c.push(f);
   return c;
 }
 /** ウォームアップを引く（今日の課題と同じ演習・同じ種類は避ける。plan.js） */
@@ -190,14 +219,17 @@ function planInput() {
   const l = currentLesson();
   const e = currentExercise();
   // 課題が進んで、引いてあったウォームアップと同じ演習になったら引き直す
-  if (!d.warmup_picks.length || (e && d.warmup_picks.includes(e.id))) drawWarmup();
-  const free = FREE_PLAN[new Date().getDay()];
+  // 候補から外れたもの（まだたどり着いていない演習）を引いてあったときも引き直す
+  const cands = warmupCandidates();
+  const stale = d.warmup_picks.some((id) => !cands.includes(id));
+  if ((!d.warmup_picks.length && cands.some((id) => !e || id !== e.id)) || stale || (e && d.warmup_picks.includes(e.id))) drawWarmup();
+  const free = freePlanToday();
   return {
     total: T.total,
     freeOnly: T.mode === 'free',
     more: T.more,
     warmups: d.warmup_picks.map((id) => EX[id]).filter(Boolean),
-    task: l && e ? { id: e.id, name: e.name, desc: e.desc, lessonTitle: l.title } : null,
+    task: l && e ? { id: e.id, name: e.name, desc: e.desc, lessonTitle: l.title, learned: learned(e.id), drawing: !!e.goal } : null,
     free,
     memoryDue: Backend.isTauri ? Study.due(S.studies, todayKey).length : 0,
     headDay: free.title === '頭部の立体',
@@ -220,13 +252,43 @@ function buildPhases() {
 function sessionElapsed() {
   return T.runMs + (T.running ? Math.max(0, Date.now() - T.runSince) : 0);
 }
+// ---------- 課題を描いた時間（演習ごと） ----------
+// タイマーが動いていて、今の項目が Drawabox の課題のあいだだけ数える。30秒ごとと項目の区切りで記録に足す
+const EXT = { id: null, ms: 0, last: 0 };
+function exTick() {
+  const p = T.phases[T.idx];
+  const id = T.running && p && p.kind === 'drawabox' && p.exId ? p.exId : null;
+  const now = Date.now();
+  if (id !== EXT.id) {
+    flushExTime();
+    EXT.id = id;
+    EXT.ms = 0;
+    EXT.last = now;
+    return;
+  }
+  if (!id) return;
+  const gap = now - EXT.last;
+  EXT.last = now;
+  if (gap > 0 && gap < SLEEP_GAP_MS) EXT.ms += gap;
+  if (EXT.ms >= 30000) flushExTime();
+}
+function flushExTime() {
+  if (!EXT.id || EXT.ms < 1000) return;
+  const sec = Math.floor(EXT.ms / 1000);
+  EXT.ms -= sec * 1000;
+  Progress.addTime(S, EXT.id, sec);
+  progressChanged({ quiet: true });
+}
+
 /** タイマーを止める（描いた時間を足し込んでから） */
 function stopRunning() {
+  exTick();
   if (T.running) {
     T.runMs += Math.max(0, Date.now() - T.runSince);
     T.running = false;
   }
   flushDrawTime();
+  exTick();
 }
 /** 描いた時間を、セッションを始めた日の記録に足す（秒単位） */
 function flushDrawTime() {
@@ -302,7 +364,8 @@ function finishPhase(byTime, lateMs = 0) {
   const p = T.phases[T.idx];
   // 保存して、次の項目が別のキャンバスなら、それを開く
   const nx = T.phases[T.idx + 1];
-  autoSave(nx && nx.key !== p.key ? nx.key : null);
+  exTick();
+  autoSave(nx && nx.key !== p.key ? nx.key : null, countAfterSave(p));
   const wasRunning = T.running;
   const tooLate = byTime && lateMs > LATE_LIMIT_MS;
   const credit = byTime && !tooLate;
@@ -360,6 +423,7 @@ function onDayChange(k) {
 }
 
 setInterval(() => {
+  exTick();
   if (T.running) {
     // 長く止まっていた（スリープなど）なら、その間は描いた時間から外す
     const now = Date.now();
@@ -652,12 +716,13 @@ const PART_LABEL = { warmup: 'ウォームアップ', drill: '課題', free: '�
  * next … 次の項目（別のキャンバスにするとき）。保存できたら、次の項目のキャンバスを SAI2 で開く
  */
 let lastAutoSave = 0;
-function autoSave(next) {
+function autoSave(next, onSaved) {
   if (!Backend.isTauri || !S.settings.auto_save || !S.settings.sai2_exe) return;
   // 続けて押されたときは1回だけ（次のキャンバスを開くときは、もう一度保存する）
   if (!next && Date.now() - lastAutoSave < 5000) return;
   lastAutoSave = Date.now();
   writeNow().then(() => Backend.saveSai2()).then(async (r) => {
+    if (r.saved && onSaved) setTimeout(onSaved, 1500);
     if (r.saved && next && S.settings.canvas_per_item && PART_LABEL[next]) {
       // 保存が終わるのを少し待ってから、次の項目のキャンバスを開く
       await new Promise((res) => setTimeout(res, 900));
@@ -669,6 +734,62 @@ function autoSave(next) {
     else if (r.reason === 'other_doc') toast('SAI2 で今日のキャンバス以外の絵を開いているので、自動では保存しませんでした');
     else if (r.reason === 'other_app') toast('ほかのアプリを使っていたので、SAI2 の自動保存と次のキャンバスを開くのはしませんでした');
   }).catch(() => {});
+}
+
+// ---------- 課題の絵を数える ----------
+/** 課題の項目なら、保存したあとに数える関数（数える演習でなければ null） */
+function countAfterSave(p) {
+  if (!p || p.kind !== 'drawabox' || !p.exId) return null;
+  const ex = EX[p.exId];
+  if (!ex || !ex.goal || !ex.goal.count) return null;
+  const day = T.dayKey || todayKey;
+  return () => countDrill(ex.id, day);
+}
+
+/** その日の「課題」のキャンバス（PSD か、同じ名前で書き出した画像）。いちばん新しいもの */
+async function drillCanvasOf(day) {
+  const dir = S.settings.watch_dir;
+  if (!Backend.isTauri || !dir) return null;
+  const stem = `oekaki_${day}_課題`;
+  const items = await Backend.scan(dir);
+  const hit = items.filter((i) => Study.baseName(i.rel).replace(/\.[^.]+$/, '') === stem);
+  hit.sort((a, b) => b.mtime - a.mtime);
+  return hit[0] || null;
+}
+
+/** 画像を読み込んで、画素（白い紙の上）にする。長い辺は 1600 まで縮める */
+async function loadPixels(path) {
+  const bmp = await createImageBitmap(new Blob([await Backend.readImage(path)]));
+  const k = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
+  const cv = document.createElement('canvas');
+  cv.width = Math.max(1, Math.round(bmp.width * k));
+  cv.height = Math.max(1, Math.round(bmp.height * k));
+  const ctx = cv.getContext('2d', { willReadFrequently: true });
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, cv.width, cv.height);
+  ctx.drawImage(bmp, 0, 0, cv.width, cv.height);
+  if (bmp.close) bmp.close();
+  return ctx.getImageData(0, 0, cv.width, cv.height);
+}
+
+/** その日の課題の絵から、描いた形の数を数えて、演習の進み具合に入れる。manual … ボタンから（結果を必ず知らせる） */
+async function countDrill(id, day, manual = false) {
+  const ex = EX[id];
+  try {
+    const item = await drillCanvasOf(day);
+    if (!item) {
+      if (manual) toast(S.settings.watch_dir
+        ? `この日の「課題」のキャンバス（oekaki_${day}_課題）が見つかりませんでした。描いた時間で進みます`
+        : '作品のフォルダが決まっていないので数えられませんでした（SAI2 を一度開くと決まります）。描いた時間で進みます');
+      return;
+    }
+    const n = Progress.countShapes(await loadPixels(item.path), Ink);
+    const got = Progress.recordCount(dayRecord(day), id, n);
+    progressChanged();
+    toast(`課題の絵を数えました：「${ex.name}」${got}${ex.goal.unit || ''}（${jpDate(day)}の分）。違っていたら、レッスンの画面の ± で直せます`);
+  } catch (e) {
+    if (manual) toast('絵を数えられませんでした：' + e);
+  }
 }
 
 /** SAI2 を開いたあと：見つけた場所・作ったキャンバスのフォルダを覚えて、知らせる */
@@ -700,7 +821,7 @@ async function afterSai2Start(r, lead = '') {
 
 /** 「今日はここまで」：タイマーを止めて、描いた後の気分と次の1枚を聞く */
 async function endToday() {
-  autoSave();
+  autoSave(null, countAfterSave(T.phases[T.idx]));
   stopRunning();
   doneDay = T.dayKey;
   resetTimer();
@@ -766,14 +887,17 @@ function renderNow() {
   if (fig) btns.push(`<button class="small" data-action="fig-open" data-fig="${esc(fig)}">大きく見る・まとめの図</button>`);
   let extra = '';
   if (p.kind === 'drawabox' && ex) {
+    btns.unshift(learned(ex.id)
+      ? `<button class="small" data-action="learn-open" data-id="${esc(ex.id)}">要点を見直す</button>`
+      : `<button class="small primary" data-action="learn-open" data-id="${esc(ex.id)}">まず要点を学ぶ（読む＋クイズ）</button>`);
     if (Check.LINE_EXERCISES.includes(ex.id)) btns.push('<button class="small" data-action="ck-open-today" title="書き出した画像で、楕円・直線のずれを測る">書き出した絵をチェック</button>');
-    if (ex.counter) extra += boxCounterHtml();
-    else btns.push(`<button class="small" data-action="complete-ex" data-id="${esc(ex.id)}" title="課題を1ページ描き終えたら">この演習を完了にする</button>`);
+    if (ex.goal && ex.goal.count && Backend.isTauri) btns.push(`<button class="small" data-action="count-now" data-id="${esc(ex.id)}" title="今日の「課題」のキャンバスを保存してから押すと、描いた形の数を数えます（課題の時間が終わると自動で数えます）">今の絵を数える</button>`);
+    extra += exProgressHtml(ex);
     if (ex.lesson.id !== 'l0') extra += `<p class="now-rules">SAI2で描くときのルール：${esc(SAI2_RULES)}</p>`;
   } else if (p.kind === 'review') {
     btns.push('<button class="small" data-action="go-lessons">レッスンの一覧を開く</button>');
   } else if (p.kind === 'free') {
-    const plan = FREE_PLAN[new Date().getDay()];
+    const plan = freePlanToday();
     if (plan.title === '分析模写') {
       extra += `<ul class="copy-points">${COPY_POINTS.map((c) => `<li><b>${esc(c.artist)}</b>：${esc(c.points)}</li>`).join('')}</ul>`;
       if ((S.settings.copy_dirs || []).length) btns.push('<button class="small" data-action="go-pick">模写する絵を選ぶ</button>');
@@ -832,17 +956,101 @@ function closeFig() {
   $('#fig-body').textContent = '';
 }
 
-function boxCounterHtml() {
-  const pct = Math.min(100, (S.box_count / 250) * 100);
-  return `<div class="box-counter">
-      <div class="box-num"><b>${S.box_count}</b> / 250個</div>
-      <div class="progress"><div style="width:${pct}%"></div></div>
-      <div class="box-buttons">
-        <button class="small" data-action="box" data-n="-1">−1</button>
-        <button class="small primary" data-action="box" data-n="1">＋1</button>
-        <button class="small" data-action="box" data-n="5">＋5</button>
-      </div>
+/** 演習の進み具合（学んだか・数・時間）。数える演習には、数を直す ± を付ける */
+function exProgressHtml(ex) {
+  const done = isDone(ex.id);
+  const pct = Math.round(Progress.ratio(S, ex) * 100);
+  const learnedNow = learned(ex.id);
+  const status = done ? '<span class="pill ok">完了</span>'
+    : !learnedNow ? '<span class="pill warn">まだ学んでいない</span>'
+      : ex.goal ? `<span class="pill">${pct}%</span>` : '';
+  const cur = currentExercise();
+  const active = (cur && cur.id === ex.id) || Progress.ratio(S, ex) > 0;
+  const adj = ex.goal && ex.goal.count && !done && active ? `<span class="ex-adj" title="数え間違いを直す">
+      <button class="small ghost" data-action="ex-adj" data-id="${esc(ex.id)}" data-n="-1">−1</button>
+      <button class="small ghost" data-action="ex-adj" data-id="${esc(ex.id)}" data-n="1">＋1</button>
+      <button class="small ghost" data-action="ex-adj" data-id="${esc(ex.id)}" data-n="5">＋5</button></span>` : '';
+  const note = !learnedNow && !done && ex.goal && active ? '<div class="ex-progress-note">描いた量は数えています。完了にするには「学ぶ」のクイズに答えてください。</div>' : '';
+  return `<div class="ex-progress" data-ex-progress="${esc(ex.id)}">
+      <div class="ex-progress-row">${status}${ex.goal ? `<div class="progress"><div style="width:${pct}%"></div></div><span class="ex-progress-label">${esc(Progress.label(S, ex))}</span>` : ''}${adj}</div>
+      ${note}
     </div>`;
+}
+/** 画面に出ている進み具合を、今の値にする */
+function renderExProgress() {
+  for (const el of document.querySelectorAll('[data-ex-progress]')) {
+    const ex = EX[el.dataset.exProgress];
+    if (ex) el.outerHTML = exProgressHtml(ex);
+  }
+}
+
+// ---------- 学ぶ（要点を読む＋クイズ。knowledge.js） ----------
+let learnId = null;
+function openLearn(id) {
+  const ex = EX[id];
+  const L = LEARN[id];
+  if (!ex || !L) return;
+  learnId = id;
+  $('#learn-title').textContent = `学ぶ：${ex.name}（${ex.lesson.title}）`;
+  const list = (a) => `<ul>${a.map((t) => `<li>${esc(t)}</li>`).join('')}</ul>`;
+  const goal = ex.goal ? `<p class="learn-goal">完了の目安：${esc([ex.goal.count ? `描いた形 ${ex.goal.count}${ex.goal.unit || ''}` : '', ex.goal.min ? `描いた時間 ${ex.goal.min}分` : ''].filter(Boolean).join(' か '))}（このアプリでの目安。課題の時間に描いた絵と時間から自動で測ります）</p>` : '';
+  $('#learn-body').innerHTML = `
+    <p class="learn-why"><b>なぜやるか</b>　${esc(L.why)}</p>
+    ${L.ideas.length ? `<div class="learn-ideas">${L.ideas.map((i) => `<div class="learn-idea"><h3>${esc(i.t)}</h3><p>${esc(i.d)}</p></div>`).join('')}</div>` : ''}
+    <div class="learn-cols">
+      <div><h3>やり方</h3><ol>${L.how.map((t) => `<li>${esc(t)}</li>`).join('')}</ol></div>
+      <div><h3>よくある間違い</h3>${list(L.mistakes)}</div>
+    </div>
+    ${goal}
+    <div class="learn-buttons">
+      ${Examples.has(id) ? `<button class="small" data-action="fig-open" data-fig="${esc(id)}">お手本の図・動き</button>` : ''}
+      <button class="small" data-url="${esc(ex.lesson.url)}">公式ページ（${esc(ex.lesson.title)}・英語）</button>
+    </div>
+    <div class="learn-quiz">
+      <h3>確かめのクイズ ${learned(id) ? '<span class="pill ok">学んだ</span>' : ''}</h3>
+      ${L.quiz.map((q, i) => `<fieldset class="quiz-q" data-q="${i}"><legend>${i + 1}. ${esc(q.q)}</legend>
+        ${q.c.map((c, j) => `<label><input type="radio" name="quiz-${i}" value="${j}"> ${esc(c)}</label>`).join('')}
+        <div class="quiz-why" hidden></div></fieldset>`).join('')}
+      <div class="learn-buttons"><button class="small primary" data-action="learn-check">答え合わせ</button><span id="learn-result"></span></div>
+    </div>
+    <p class="note">どの演習にも共通する心がけ：${esc(LEARN_COMMON.join('・'))}</p>
+    <p class="note">この説明は、Drawabox の考え方をこのアプリのために自分の言葉でまとめたものです。詳しい説明と作例は公式ページで見られます。</p>`;
+  $('#learn-modal').hidden = false;
+  $('#learn-body').scrollTop = 0;
+}
+function closeLearn() {
+  $('#learn-modal').hidden = true;
+  learnId = null;
+}
+function checkLearn() {
+  const L = LEARN[learnId];
+  if (!L) return;
+  let ok = 0;
+  L.quiz.forEach((q, i) => {
+    const box = $(`#learn-body .quiz-q[data-q="${i}"]`);
+    const pick = box.querySelector('input:checked');
+    const right = pick && Number(pick.value) === q.a;
+    if (right) ok++;
+    box.classList.toggle('right', !!right);
+    box.classList.toggle('wrong', !right);
+    const why = box.querySelector('.quiz-why');
+    why.hidden = false;
+    why.textContent = right ? `正解。${q.why}` : pick ? `ちがいます。${q.why}` : 'まだ選んでいません。';
+  });
+  const all = ok === L.quiz.length;
+  $('#learn-result').textContent = all ? '全部正解です。この演習を「学んだ」にしました。' : `${ok} / ${L.quiz.length} 問正解。解説を読んで、もう一度答えてみてください。`;
+  if (all && !learned(learnId)) {
+    Progress.learn(S, learnId, todayKey);
+    if (timerIdle()) resetTimer();
+    progressChanged();
+    renderNowFresh();
+  }
+}
+/** いまやることを作り直す（ボタンの表示が変わったとき） */
+function renderNowFresh() {
+  const el = $('#now-card');
+  el.dataset.key = '';
+  renderNow();
 }
 
 const CHECK_ITEMS = [
@@ -1217,16 +1425,15 @@ function renderLessons() {
           : l.optional ? '<span class="pill">任意</span>' : '';
     const exs = l.exercises.map((e) => {
       const fig = Examples.has(e.id) ? `<button class="small ghost ex-fig-btn" data-action="fig-open" data-fig="${esc(e.id)}">お手本の図</button>` : '';
-      if (e.counter) {
-        return `<div class="ex">${boxCounterHtml()}<div class="ex-desc">${esc(e.desc)}</div>${fig}</div>`;
-      }
-      return `<div class="ex-row"><label class="ex check ${isDone(e.id) ? 'on' : ''}">
-        <input type="checkbox" data-ex="${esc(e.id)}" ${isDone(e.id) ? 'checked' : ''}>
-        <span class="ex-text"><span class="ex-name">${esc(e.name)}</span>
+      const learn = LEARN[e.id] ? `<button class="small ${learned(e.id) ? 'ghost' : ''}" data-action="learn-open" data-id="${esc(e.id)}">${learned(e.id) ? '要点を見直す' : '学ぶ'}</button>` : '';
+      return `<div class="ex-row ex-auto ${isDone(e.id) ? 'on' : ''}">
+        <div class="ex-text"><span class="ex-name">${esc(e.name)}</span>
           ${e.warmup ? '<span class="tag">ウォームアップ候補</span>' : ''}
           ${e.optional ? '<span class="tag">任意</span>' : ''}
-          <span class="ex-desc">${esc(e.desc)}</span></span>
-      </label>${fig}</div>`;
+          <span class="ex-desc">${esc(e.desc)}</span>
+          ${exProgressHtml(e)}</div>
+        <div class="ex-btns">${learn}${fig}</div>
+      </div>`;
     }).join('');
     return `<div class="card lesson ${done ? 'is-done' : ''} ${l === cur ? 'is-current' : ''}">
       <div class="card-head">
@@ -1970,18 +2177,19 @@ document.addEventListener('click', (ev) => {
       $('#more-tools').open = true;
       $('#pick-card').scrollIntoView({ behavior: 'smooth', block: 'start' });
       break;
-    case 'complete-ex':
-      setDone(btn.dataset.id, true);
-      save();
-      toast(`「${EX[btn.dataset.id].name}」を完了にしました。次の時間から、次の演習がメニューに入ります`);
-      if (timerIdle()) resetTimer();
-      renderToday();
+    case 'learn-open': openLearn(btn.dataset.id); break;
+    case 'learn-close': closeLearn(); break;
+    case 'learn-check': checkLearn(); break;
+    case 'count-now': {
+      const id = btn.dataset.id;
+      btn.disabled = true;
+      autoSave();
+      setTimeout(() => countDrill(id, T.dayKey || todayKey, true).finally(() => { btn.disabled = false; }), 2500);
       break;
-    case 'box':
-      setBoxCount(S.box_count + Number(btn.dataset.n));
-      save();
-      if ($('#page-lessons').classList.contains('active')) renderLessons();
-      else { const bc = $('#now-card .box-counter'); if (bc) bc.outerHTML = boxCounterHtml(); }
+    }
+    case 'ex-adj':
+      Progress.adjust(S, btn.dataset.id, Number(btn.dataset.n));
+      progressChanged();
       break;
     case 'pick-dir': pickDir(); break;
     case 'rescan': loadGallery(true); break;
@@ -2167,10 +2375,6 @@ document.addEventListener('change', (ev) => {
     renderChecklist();
     renderStreak();
     renderStart();
-  } else if (t.dataset.ex) {
-    setDone(t.dataset.ex, t.checked);
-    save();
-    renderLessons();
   } else if (t.id === 'plan-free') {
     T.mode = t.checked ? 'free' : 'normal';
     if (timerIdle()) resetTimer();
@@ -2224,6 +2428,7 @@ document.addEventListener('input', (ev) => {
 
 document.addEventListener('keydown', (ev) => {
   if (ev.key === 'Escape' && !$('#fig-modal').hidden) { closeFig(); return; }
+  if (ev.key === 'Escape' && !$('#learn-modal').hidden) { closeLearn(); return; }
   if (ev.key === 'Escape' && !$('#modal').hidden) closeModal();
 });
 

@@ -178,6 +178,24 @@ const Model3DTab = (() => {
     fill();
     sync();
   });
+  // ---------- ポーズを絵で選ぶ ----------
+  /** 見ているポーズや直しているポーズが消されたら、立つ形に戻す */
+  function afterLibraryChange() {
+    fill();
+    if (editKey && !L.myPoses().some((p) => p.key === editKey)) { editKey = null; if (editing()) renderEdit(); }
+    if (String(P.pose).startsWith(Figure.MY) && !L.findMyPose(P.pose) && !editing()) {
+      $('#m3d-pose').value = 'stand';
+      $('#m3d-pose').dispatchEvent(new Event('change'));
+    }
+  }
+  $('#m3d-pose-list').addEventListener('click', () => {
+    PoseGallery.open({
+      current: ready() ? G().pose === 'edit' ? 'edit' : P.pose : P.pose,
+      onPick: (val) => { $('#m3d-pose').value = val; $('#m3d-pose').dispatchEvent(new Event('change')); },
+      onChanged: (msg) => { afterLibraryChange(); if (msg) toast(msg); },
+    });
+  });
+
   $('#m3d-pose').addEventListener('change', async (e) => {
     if (e.target.value === '__addvpd') { addVpd(); return; }
     const val = e.target.value;
@@ -418,7 +436,7 @@ const Model3DTab = (() => {
   // お手本窓で一覧や設定を変えたら、こちらにも反映する
   L.onChange((what) => {
     fill();
-    if (what === 'library') fillHands();
+    if (what === 'library') { fillHands(); PoseGallery.refresh(); }
     if (what === 'settings' && ready()) applySettings();
     renderInfo();
   });

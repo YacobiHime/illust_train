@@ -1,0 +1,115 @@
+// 演習の進み具合を自動で測る仕組み（progress.js）と、学ぶの要点・クイズ（knowledge.js）のテスト
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('node:fs');
+const path = require('node:path');
+const Progress = require('../src/progress.js');
+const Ink = require('../src/inkcheck.js');
+const { LEARN, LEARN_COMMON } = require('../src/knowledge.js');
+
+// curriculum.js はブラウザ用なので、読み込んで中の定数を取り出す
+const src = fs.readFileSync(path.join(__dirname, '../src/curriculum.js'), 'utf8');
+const { CURRICULUM, FREE_PLAN, FREE_BASIC } = new Function(`${src}; return { CURRICULUM, FREE_PLAN, FREE_BASIC };`)();
+const ALL = CURRICULUM.flatMap((l) => l.exercises.map((e) => ({ ...e, lesson: l })));
+const EX = Object.fromEntries(ALL.map((e) => [e.id, e]));
+const state = () => ({ settings: {}, completed: [], box_count: 0, days: {}, ex_progress: {} });
+
+test('どの演習にも、学ぶの要点とクイズがある（答えの番号も正しい）', () => {
+  for (const e of ALL) {
+    const L = LEARN[e.id];
+    assert.ok(L, `${e.id} の学ぶ`);
+    assert.ok(L.why && L.how.length && L.mistakes.length, e.id);
+    assert.ok(L.quiz.length >= 1, `${e.id} のクイズ`);
+    for (const q of L.quiz) {
+      assert.ok(q.c.length >= 2 && Number.isInteger(q.a) && q.a >= 0 && q.a < q.c.length, `${e.id}: ${q.q}`);
+      assert.ok(q.why, `${e.id}: ${q.q} の解説`);
+    }
+  }
+  for (const id of Object.keys(LEARN)) assert.ok(EX[id], `${id} はカリキュラムにある`);
+  assert.ok(LEARN_COMMON.length >= 3);
+});
+
+test('レッスンの順番：250ボックス → レッスン2、250シリンダー → レッスン6 → 25ホイール → レッスン7', () => {
+  const ids = CURRICULUM.map((l) => l.id);
+  assert.deepStrictEqual(ids, ['l0', 'l1', 'c250', 'l2', 'c25t', 'l3', 'l4', 'l5', 'c250c', 'l6', 'c25w', 'l7']);
+  // レッスン1は線 → 楕円 → 箱の順
+  assert.deepStrictEqual(CURRICULUM[1].exercises.map((e) => e.id).slice(0, 4), ['l1-superimposed', 'l1-ghosted-lines', 'l1-ghosted-planes', 'l1-ellipse-tables']);
+  // 描く演習には目安がある（レッスン0だけ学ぶだけ）
+  for (const e of ALL) assert.ok(e.id === 'l0-read' ? !e.goal : e.goal && (e.goal.count || e.goal.min), e.id);
+});
+
+test('自由描き：頭は レッスン1、人体は レッスン2 を終えるまで出ない', () => {
+  assert.strictEqual(FREE_PLAN[0].needs, 'l1');
+  assert.strictEqual(FREE_PLAN[2].needs, 'l2');
+  assert.strictEqual(FREE_PLAN[4].needs, 'l2');
+  assert.ok(!FREE_PLAN[1].needs && FREE_BASIC.title);
+});
+
+test('学んで、描いた時間が目安に届いたら完了', () => {
+  const S = state();
+  const ex = EX['l1-ellipse-tables'];
+  Progress.addTime(S, ex.id, 50 * 60);
+  assert.strictEqual(Progress.isDone(S, ex), false, '学ぶ前は完了にならない');
+  Progress.learn(S, ex.id, '2026-12-20');
+  assert.strictEqual(Progress.isDone(S, ex), true);
+  assert.strictEqual(S.ex_progress[ex.id].learned_on, '2026-12-20');
+  // レッスン0は学ぶだけで完了
+  const l0 = EX['l0-read'];
+  assert.strictEqual(Progress.isDone(S, l0), false);
+  Progress.learn(S, l0.id);
+  assert.strictEqual(Progress.isDone(S, l0), true);
+  assert.deepStrictEqual(Progress.completedIds(S, ALL), ['l0-read', 'l1-ellipse-tables']);
+});
+
+test('数える：同じ日に前の演習も描いていたら、その分を引く。数え直しは上書き', () => {
+  const S = state();
+  const day = (S.days['2026-12-20'] = {});
+  assert.strictEqual(Progress.recordCount(day, 'l1-superimposed', 6), 6);
+  assert.strictEqual(Progress.recordCount(day, 'l1-ghosted-lines', 10), 4, '前の演習の6つを引く');
+  assert.strictEqual(Progress.recordCount(day, 'l1-ghosted-lines', 13), 7, '数え直すと上書き');
+  S.days['2026-12-21'] = {};
+  Progress.recordCount(S.days['2026-12-21'], 'l1-ghosted-lines', 20);
+  assert.strictEqual(Progress.countOf(S, 'l1-ghosted-lines'), 27);
+  // 手で直す（0 未満にはならない）
+  Progress.adjust(S, 'l1-ghosted-lines', 5);
+  assert.strictEqual(Progress.countOf(S, 'l1-ghosted-lines'), 32);
+  Progress.adjust(S, 'l1-ghosted-lines', -100);
+  assert.strictEqual(Progress.countOf(S, 'l1-ghosted-lines'), 0);
+  Progress.adjust(S, 'l1-ghosted-lines', 1);
+  assert.strictEqual(Progress.countOf(S, 'l1-ghosted-lines'), 1);
+  // 数が目安に届いたら完了（時間が足りなくても）
+  const ex = EX['l1-ghosted-lines'];
+  Progress.learn(S, ex.id);
+  Progress.adjust(S, ex.id, ex.goal.count);
+  assert.strictEqual(Progress.isDone(S, ex), true);
+  assert.match(Progress.label(S, ex), /数えた形 51\/50本・描いた時間 0\/40分/);
+});
+
+test('前の版の記録を移す：手で付けた完了は完了のまま、手で数えた箱は数に入る（1回だけ）', () => {
+  const S = state();
+  S.completed = ['l0-read', 'l1-superimposed'];
+  S.box_count = 40;
+  Progress.migrate(S);
+  Progress.migrate(S);
+  assert.ok(Progress.isDone(S, EX['l1-superimposed']));
+  assert.strictEqual(Progress.countOf(S, 'c250-boxes'), 40);
+  assert.strictEqual(S.settings.progress_migrated, true);
+});
+
+test('絵から、離れて描いた形の数を数える（小さなごみと紙の枠は数えない）', () => {
+  const W = 400, H = 300;
+  const data = new Uint8ClampedArray(W * H * 4).fill(255);
+  const ink = (x, y) => { const i = (y * W + x) * 4; data[i] = data[i + 1] = data[i + 2] = 20; };
+  const rect = (x0, y0, w, h) => {
+    for (let x = x0; x <= x0 + w; x++) { ink(x, y0); ink(x, y0 + h); }
+    for (let y = y0; y <= y0 + h; y++) { ink(x0, y); ink(x0 + w, y); }
+  };
+  rect(20, 20, 60, 40);
+  rect(120, 30, 50, 50);
+  rect(250, 150, 80, 60);
+  ink(390, 290); ink(391, 290); // ごみ
+  rect(1, 1, W - 3, H - 3); // 紙の枠
+  assert.strictEqual(Progress.countShapes({ width: W, height: H, data }, Ink), 3);
+  // 白紙は 0
+  assert.strictEqual(Progress.countShapes({ width: W, height: H, data: new Uint8ClampedArray(W * H * 4).fill(255) }, Ink), 0);
+});

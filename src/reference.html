@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>お手本</title>
   <link rel="stylesheet" href="reference.css">
+  <link rel="stylesheet" href="pose-gallery.css">
 </head>
 <body>
   <!-- 上のバー（ここをドラッグして窓を動かす） -->
@@ -129,6 +130,7 @@
       </select>
       <button id="f-terms-btn" class="small ghost" hidden title="読み込んだモデルの利用条件・コメントを見る">条件</button>
       <select id="f-pose" title="ポーズ"></select>
+      <button id="f-pose-list" class="small" title="ポーズを絵で見て選ぶ">一覧</button>
       <select id="f-look" title="見せ方">
         <option value="color">色つき</option>
         <option value="clay">粘土（明暗）</option>
@@ -286,6 +288,8 @@
   <script src="figure.js"></script>
   <script src="pose-import.js"></script>
   <script src="figure-lib.js"></script>
+  <script src="pose-thumb.js"></script>
+  <script src="pose-gallery.js"></script>
   <script src="reference.js"></script>
   <script src="figure-ui.js"></script>
   <script type="module" src="figure3d.js"></script>

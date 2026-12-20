@@ -206,7 +206,7 @@ const FigureUI = (() => {
     $('#f-status').textContent = idle ? '' : `${Math.min(F.idx + 1, n)} / ${n}`;
     $('#f-start').hidden = !idle;
     $('#f-stop').hidden = idle;
-    for (const id of ['#f-level', '#f-show', '#f-sec', '#f-count', '#f-model', '#f-pose', '#f-lens', '#f-random', '#f-front']) $(id).disabled = !idle;
+    for (const id of ['#f-level', '#f-show', '#f-sec', '#f-count', '#f-model', '#f-pose', '#f-pose-list', '#f-lens', '#f-random', '#f-front']) $(id).disabled = !idle;
     renderInfo();
   }
 
@@ -362,6 +362,18 @@ const FigureUI = (() => {
     fill();
     sync();
   });
+  $('#f-pose-list').addEventListener('click', () => {
+    if (F.phase !== 'idle') return;
+    PoseGallery.open({
+      current: fp().pose,
+      onPick: (val) => { $('#f-pose').value = val; $('#f-pose').dispatchEvent(new Event('change')); },
+      onChanged: (msg) => {
+        fill();
+        if (String(fp().pose).startsWith(Figure.MY) && !L.findMyPose(fp().pose)) { $('#f-pose').value = 'stand'; $('#f-pose').dispatchEvent(new Event('change')); }
+        if (msg) toast(msg);
+      },
+    });
+  });
   $('#f-pose').addEventListener('change', async (e) => {
     if (e.target.value === '__addvpd') { addVpd(); return; }
     const val = e.target.value;
@@ -461,6 +473,7 @@ const FigureUI = (() => {
   // メイン窓で一覧や設定を変えたら、こちらにも反映する
   L.onChange((what) => {
     fill();
+    if (what === 'library') PoseGallery.refresh();
     // 見ている自分のポーズがメイン窓で上書きされたら、当て直す
     if (what === 'library' && ready() && F.phase === 'idle' && L.findMyPose(fp().pose)) applyPoseChoice(fp().pose, false);
     if (what === 'settings' && ready()) {

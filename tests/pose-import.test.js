@@ -148,3 +148,36 @@ test('ファイルを読み込んで、自分のポーズと手の形として�
   assert.strictEqual(L.handShapeOf(hb, 'right'), val);
   assert.match(L.handOptions(), /読み込んだ手の形/);
 });
+
+test('ポーズの小さな絵：T ポーズは腕が横、立つ形は腕が下', () => {
+  global.PoseImport = PI;
+  const T = require('../src/pose-thumb.js');
+  const tip = (r, n) => r.segs.find((s) => s.name === n).b;
+  const t = T.segments({});
+  assert.ok(tip(t, 'leftHandTip')[0] > 0.7, '左手は +X（モデルの左）');
+  assert.ok(tip(t, 'rightHandTip')[0] < -0.7);
+  assert.ok(Math.abs(tip(t, 'leftFootTip')[1]) < 0.1, '足先は床の近く');
+  const s = T.segments(Figure.boneRotations(Figure.POSE.stand));
+  assert.ok(tip(s, 'leftHandTip')[1] < 0.95, '立つ形では手が腰より下');
+  assert.ok(t.head[1] > 1.5, '頭はいちばん上');
+});
+
+test('絵で選ぶ一覧：組み込み・自分のポーズを並べ、名前を変え・まとめて消せる', () => {
+  const store = new Map();
+  global.localStorage = { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)) };
+  global.window = { addEventListener() {} };
+  delete require.cache[require.resolve('../src/figure-lib.js')];
+  const L = require('../src/figure-lib.js');
+  const a = L.saveMyPose('あ', { leftUpperArm: [0, 0, -40] });
+  const b = L.saveMyPose('い', { rightUpperArm: [0, 0, 40] });
+  L.saveMyPose('う', {});
+  const e = L.poseEntries();
+  assert.strictEqual(e.filter((x) => x.group === 'builtin').length, Figure.POSES.length);
+  assert.deepStrictEqual(e.filter((x) => x.group === 'my').map((x) => x.name), ['あ', 'い', 'う']);
+  assert.ok(e.find((x) => x.value === Figure.MY + a.key).bones.leftUpperArm);
+  assert.ok(L.renameMyPose(a.key, '  手を  下げる '));
+  assert.strictEqual(L.findMyPose(Figure.MY + a.key).name, '手を 下げる');
+  assert.strictEqual(L.renameMyPose(a.key, ''), false, '空の名前にはしない');
+  assert.strictEqual(L.removeMyPoses([a.key, b.key, 'none']), 2);
+  assert.deepStrictEqual(L.myPoses().map((p) => p.name), ['う']);
+});

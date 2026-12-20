@@ -35,6 +35,32 @@ pub struct AppState {
     pub head_drills: Vec<HeadDrillRec>,
     /// 人体（3D）ドリルの記録（古い順。figure.js）
     pub figure_drills: Vec<FigureRec>,
+    /// 演習の id → 進み具合（学んだか・描いた時間・数の手直し。progress.js）
+    pub ex_progress: BTreeMap<String, ExProgress>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct ExProgress {
+    /// 学ぶのクイズに全部正しく答えた
+    pub learned: bool,
+    /// 学んだ日（"YYYY-MM-DD"）
+    pub learned_on: String,
+    /// タイマーでその課題を描いた秒数
+    pub sec: u64,
+    /// 数えた形の数の手直し（±）
+    pub adj: i64,
+    /// 前の版で手で完了にした演習
+    pub legacy: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct DrillCount {
+    /// その演習を始めたとき、キャンバスにもうあった形の数
+    pub base: u32,
+    /// 最後に数えた、キャンバス全体の形の数
+    pub last: u32,
 }
 
 impl Default for AppState {
@@ -52,6 +78,7 @@ impl Default for AppState {
             fixed_themes: Vec::new(),
             head_drills: Vec::new(),
             figure_drills: Vec::new(),
+            ex_progress: BTreeMap::new(),
         }
     }
 }
@@ -107,6 +134,8 @@ pub struct Settings {
     pub auto_save: bool,
     /// メニューの項目（ウォームアップ・課題・自由描き）ごとに別のキャンバスにする
     pub canvas_per_item: bool,
+    /// 前の版の記録（手で付けた完了・箱の数）を、進み具合（ex_progress）に移した
+    pub progress_migrated: bool,
 }
 
 impl Default for Settings {
@@ -139,6 +168,7 @@ impl Default for Settings {
             canvas_dir: None,
             auto_save: true,
             canvas_per_item: true,
+            progress_migrated: false,
         }
     }
 }
@@ -176,6 +206,8 @@ pub struct DayRecord {
     pub copy_rerolls: u32,
     /// 候補から選んだ絵
     pub copy_pick: String,
+    /// 演習の id → その日の「課題」のキャンバスから数えた形の数（progress.js）
+    pub drill_counts: BTreeMap<String, DrillCount>,
 }
 
 impl DayRecord {
@@ -631,6 +663,26 @@ mod tests {
         let old: AppState = serde_json::from_str(r#"{"version":1,"days":{"2026-12-01":{"heads":1}}}"#).unwrap();
         assert!(old.figure_drills.is_empty());
         assert_eq!(old.days["2026-12-01"].figures, 0);
+    }
+
+    #[test]
+    fn ex_progress_and_drill_counts_roundtrip() {
+        let d = temp_dir("progress");
+        let mut s = AppState::default();
+        s.ex_progress.insert("c250-boxes".into(), ExProgress { learned: true, learned_on: "2026-12-20".into(), sec: 600, adj: -3, legacy: false });
+        s.days.entry("2026-12-20".into()).or_default().drill_counts.insert("c250-boxes".into(), DrillCount { base: 2, last: 9 });
+        s.settings.progress_migrated = true;
+        save_to(&d, &s).unwrap();
+        let back = load_from(&d).unwrap();
+        assert!(back.ex_progress["c250-boxes"].learned);
+        assert_eq!(back.ex_progress["c250-boxes"].adj, -3);
+        assert_eq!(back.days["2026-12-20"].drill_counts["c250-boxes"].last, 9);
+        assert!(back.settings.progress_migrated);
+        // 進み具合が無かった版の記録も読める
+        let old: AppState = serde_json::from_str(r#"{"version":1,"completed":["l0-read"],"days":{"2026-12-01":{"heads":1}}}"#).unwrap();
+        assert!(old.ex_progress.is_empty());
+        assert!(old.days["2026-12-01"].drill_counts.is_empty());
+        assert!(!old.settings.progress_migrated);
     }
 
     #[test]

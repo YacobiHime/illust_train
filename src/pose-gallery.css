@@ -1,0 +1,28 @@
+/* ポーズを絵で選ぶ画面（pose-gallery.js）。メイン窓とお手本窓の両方で同じ見た目にするため、色はここで決める */
+.pg-back { position: fixed; inset: 0; z-index: 50; background: rgba(20, 20, 24, .35); display: flex; align-items: center; justify-content: center; padding: 12px; }
+.pg { width: min(860px, 100%); max-height: 100%; display: flex; flex-direction: column; gap: 6px; background: #fffefb; color: #26272b; border: 1px solid #e2ded5; border-radius: 10px; padding: 10px 12px; box-shadow: 0 10px 40px rgba(0, 0, 0, .25); font-size: 13px; user-select: none; }
+.pg-head, .pg-foot { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.pg-title { font-size: 15px; margin-right: 4px; }
+.pg-spacer { flex: 1; }
+.pg input[type="search"], .pg select, .pg-name-in { font: inherit; font-size: 13px; padding: 3px 6px; border: 1px solid #e2ded5; border-radius: 6px; background: #fffefb; color: #26272b; }
+.pg-search { width: 150px; }
+.pg button { font: inherit; font-size: 12px; cursor: pointer; border: 1px solid #d6d2c8; background: #f4f2ed; color: #26272b; border-radius: 6px; padding: 3px 10px; }
+.pg button:hover { background: #ebe8e0; }
+.pg button:disabled { opacity: .5; cursor: default; }
+.pg button.on { background: #2f5f9e; border-color: #2f5f9e; color: #fff; }
+.pg button.danger { background: #b5483b; border-color: #b5483b; color: #fff; }
+.pg-help { margin: 0; font-size: 12px; color: #7a7a80; }
+.pg-grid { overflow-y: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 8px; padding: 2px; min-height: 120px; }
+.pg-card { position: relative; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 6px 4px 5px; border: 1px solid #e2ded5; border-radius: 8px; background: #faf8f3; cursor: pointer; }
+.pg-card:hover { border-color: #2f5f9e; background: #f3f6fb; }
+.pg-card:focus-visible { outline: 2px solid #2f5f9e; outline-offset: 1px; }
+.pg-card.current { border-color: #2f5f9e; box-shadow: 0 0 0 2px #2f5f9e inset; }
+.pg-card.picked { border-color: #b5483b; background: #fbeeec; }
+.pg-thumb { width: 96px; height: 120px; }
+.pg-novpd { display: flex; align-items: center; justify-content: center; color: #9a9aa0; border: 1px dashed #d6d2c8; border-radius: 6px; font-size: 12px; }
+.pg-name { font-size: 12px; line-height: 1.35; text-align: center; word-break: break-all; max-width: 100%; }
+.pg-name-in { width: 100%; font-size: 12px; line-height: 1.35; padding: 2px 4px; resize: none; overflow: hidden; user-select: text; }
+.pg-tag { position: absolute; top: 4px; left: 4px; font-size: 10px; color: #7a7a80; background: #fffefb; border: 1px solid #e2ded5; border-radius: 4px; padding: 0 3px; }
+.pg-check { position: absolute; top: 6px; left: 6px; margin: 0; pointer-events: none; }
+.pg-empty { grid-column: 1 / -1; color: #7a7a80; text-align: center; margin: 24px 0; }
+.pg-count { color: #7a7a80; font-size: 12px; }

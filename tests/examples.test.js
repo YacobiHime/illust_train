@@ -7,7 +7,7 @@ const Examples = require('../src/examples.js');
 
 // curriculum.js はブラウザ用のファイルなので、中の演習の id だけ読む
 const cur = fs.readFileSync(path.join(__dirname, '../src/curriculum.js'), 'utf8');
-const exIds = [...cur.matchAll(/\{ id: '([a-z0-9-]+)', name:/g)].map((m) => m[1]);
+const exIds = [...cur.matchAll(/\{ id: '([a-z0-9-]+)',/g)].map((m) => m[1]);
 
 test('どの図も SVG として書けて、壊れた数値が無い', () => {
   for (const id of Examples.ids()) {

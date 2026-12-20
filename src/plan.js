@@ -136,8 +136,8 @@ const Plan = (() => {
     }
     return {
       key: 'drill', kind: 'drawabox', exId: task.id, min, short: '課題',
-      label: `課題：${task.name}`,
-      desc: `${task.desc}（${task.lessonTitle}）手ぶれ補正オフ・取り消しなし・拡大回転なし。1ページ終わらなくてよい。`,
+      label: `課題：${task.name}${task.learned === false ? '（まず学ぶ）' : ''}`,
+      desc: `${task.learned === false ? '最初に「まず要点を学ぶ」で読んでクイズに答えてから描く。' : ''}${task.desc}（${task.lessonTitle}）${task.drawing === false ? '' : '手ぶれ補正オフ・取り消しなし・拡大回転なし。描いた量は自動で数える。'}`,
     };
   }
 
