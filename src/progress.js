@@ -6,6 +6,9 @@
 //          日ごとに S.days[日].drill_counts[id] = { base, last } を持つ。
 //          base … その演習を始めたとき、キャンバスにもうあった形の数（同じ日に前の演習も描いた場合）
 //          last … 最後に数えた、キャンバス全体の形の数。その日の分 = last − base
+//          数え方は演習ごとに goal.by（strokes.js：blobs かたまり・lines 線・sets 重ね線の組・planes 平面）。
+//          S.days[日].drill_snap … 最後に数えたときの、キャンバス全体の数（数え方ごと）。
+//          その日はじめて数える演習の base は、ここから取る（前の演習と数え方が違っても引ける）
 //          数え間違いは S.ex_progress[id].adj（±）で直す
 // 完了 … 学んだ ＆（数が goal.count に届いた か 時間が goal.min に届いた）。goal が無い演習は学べば完了。
 //        前の版で手で完了にした演習（legacy）は、そのまま完了。
@@ -86,16 +89,20 @@ const Progress = (() => {
   }
 
   /**
-   * その日の「課題」のキャンバスを数えた結果を記録する。total … キャンバス全体の形の数。
-   * 同じ日に前の演習も描いていたら、その分（他の演習の last のいちばん大きい値）を base にする。
+   * その日の「課題」のキャンバスを数えた結果を記録する。total … キャンバス全体の数（by の数え方で）。
+   * 同じ日に前の演習も描いていたら、その分を base にする：前に数えたときの全体の数（drill_snap[by]）。
+   * それが無い古い記録では、他の演習の last のいちばん大きい値。
+   * snap … 今数えた、全部の数え方の数（次の演習の base のために残す）
    */
-  function recordCount(day, id, total) {
+  function recordCount(day, id, total, by = 'blobs', snap = null) {
     if (!day.drill_counts) day.drill_counts = {};
     const dc = day.drill_counts;
     if (!dc[id]) {
+      const prev = day.drill_snap && day.drill_snap[by];
       const others = Object.entries(dc).filter(([k]) => k !== id).map(([, v]) => v.last || 0);
-      dc[id] = { base: others.length ? Math.max(...others) : 0, last: 0 };
+      dc[id] = { base: prev != null ? prev : others.length ? Math.max(...others) : 0, last: 0 };
     }
+    if (snap) day.drill_snap = { ...snap };
     dc[id].last = Math.max(0, Math.round(total));
     return Math.max(0, dc[id].last - dc[id].base);
   }
@@ -125,17 +132,32 @@ const Progress = (() => {
       .filter((c) => !(c.box.w > 0.85 * W && c.box.h > 0.85 * H)).length;
   }
 
-  /** 進み具合の短い文（「箱 12/250こ・描いた時間 35/60分」など） */
+  /** その演習を描いた日の数（タイマーで描いた日・絵を数えた日） */
+  function daysOf(S, id) {
+    let n = 0;
+    for (const d of Object.values(S.days || {})) {
+      if ((d.drill_sec && d.drill_sec[id] > 0) || (d.drill_counts && d.drill_counts[id])) n++;
+    }
+    return n;
+  }
+
+  const COUNT_WORD = { lines: '引いた線', sets: '重ね線', planes: '平面' };
+  /** 数えるものの名前（「引いた線」など） */
+  const countWord = (ex) => COUNT_WORD[ex.goal && ex.goal.by] || '数えた形';
+
+  /** 進み具合の短い文（「箱 12/250こ・描いた時間 35/60分・やった日 3日」など） */
   function label(S, ex) {
     const g = ex.goal;
     if (!g) return '';
     const parts = [];
-    if (g.count) parts.push(`数えた形 ${countOf(S, ex.id)}/${g.count}${g.unit || ''}`);
+    if (g.count) parts.push(`${countWord(ex)} ${countOf(S, ex.id)}/${g.count}${g.unit || ''}`);
     if (g.min) parts.push(`描いた時間 ${minutesOf(S, ex.id)}/${g.min}分`);
+    const days = daysOf(S, ex.id);
+    if (days) parts.push(`やった日 ${days}日`);
     return parts.join('・');
   }
 
-  return { rec, countOf, minutesOf, goalMet, isDone, ratio, completedIds, addTime, learn, markDone, adjust, recordCount, migrate, countShapes, label };
+  return { rec, countOf, minutesOf, daysOf, goalMet, isDone, ratio, completedIds, addTime, learn, markDone, adjust, recordCount, migrate, countShapes, countWord, label };
 })();
 
 if (typeof module !== 'undefined') module.exports = Progress;

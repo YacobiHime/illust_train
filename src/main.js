@@ -103,7 +103,7 @@ function dayRecord(key) {
     S.days[key] = {
       checks: { warmup: false, drill: false, free: false, memo: false }, memo: '', warmup_picks: [], sessions: 0,
       gestures: 0, heads: 0, figures: 0, ok: false, draw_sec: 0, rest: false, quiet: false, mood_before: 0, mood_after: 0, next: '',
-      copy_offer: [], copy_rerolls: 0, copy_pick: '', drill_counts: {}, drill_sec: {},
+      copy_offer: [], copy_rerolls: 0, copy_pick: '', drill_counts: {}, drill_sec: {}, drill_snap: {},
     };
   }
   return S.days[key];
@@ -796,10 +796,14 @@ async function countDrill(id, day, manual = false) {
     }
     const msgs = [];
     if (counts) {
-      const n = Progress.countShapes(await loadPixels(item.path), Ink);
-      const got = Progress.recordCount(dayRecord(day), id, n);
+      const by = ex.goal.by || 'blobs';
+      const all = Strokes.countAll(await loadPixels(item.path), Ink);
+      const snap = {};
+      for (const k of Strokes.KINDS) snap[k] = all[k];
+      const got = Progress.recordCount(dayRecord(day), id, Strokes.pick(all, by), by, snap);
       progressChanged();
-      msgs.push(`課題の絵を数えました：「${ex.name}」${got}${ex.goal.unit || ''}（${jpDate(day)}の分）。違っていたら、レッスンの画面の ± で直せます。`);
+      const extra = by === 'planes' ? `キャンバス全体のまっすぐな線は ${all.lines}本。` : '';
+      msgs.push(`課題の絵を数えました：「${ex.name}」の${Progress.countWord(ex)} ${got}${ex.goal.unit || ''}（${jpDate(day)}の分）。${extra}違っていたら、レッスンの画面の ± で直せます。`);
     }
     if (measures) {
       const { img, k } = await loadPixelsScaled(item.path, Check.MAX_SIDE);

@@ -4,7 +4,8 @@
 //   warmup: true … レッスンで完了にするとウォームアップくじの候補に入る
 //   wdesc       … ウォームアップでやる量の目安
 //   optional    … 任意（終わらなくても次へ進める）
-//   goal        … 完了の目安（このアプリでの目安）。{ count: 描いた形の数, unit: 数え方, min: 描いた分数 }
+//   goal        … 完了の目安（このアプリでの目安）。{ count: 描いた形の数, unit: 数え方, min: 描いた分数,
+//                   by: 絵からの数え方（strokes.js。lines 引いた線・sets 重ね線の組・planes 平面。無ければ離れた形のかたまり） }
 //                 課題の時間に保存した絵から形の数を数え、count か min のどちらかに届いたら完了（学ぶのクイズも必要）。
 //                 count が無い演習は時間だけ、どちらも無い演習（レッスン0）は学ぶだけで完了
 
@@ -22,11 +23,11 @@ const CURRICULUM = [
     url: 'https://drawabox.com/lesson/1',
     effect: '線の安定、目・顔の輪郭、パース',
     exercises: [
-      { id: 'l1-superimposed', goal: { count: 16, unit: '組', min: 40 }, name: '重ね線', desc: '始点と終点を決め、同じ線を何度もなぞるように一気に引く。', warmup: true, wdesc: '線を数本、それぞれ8回ほど重ねる' },
-      { id: 'l1-ghosted-lines', goal: { count: 50, unit: '本', min: 40 }, name: 'ゴースティング線', desc: '点を2つ打ち、素振りしてから一発で結ぶ。', warmup: true, wdesc: '点を打って線を数本' },
-      { id: 'l1-ghosted-planes', goal: { count: 10, unit: '枚', min: 40 }, name: 'ゴースティング平面', desc: '4点で平面を作り、辺と対角線をゴースティングで引く。', warmup: true, wdesc: '平面を2〜3枚' },
+      { id: 'l1-superimposed', goal: { count: 16, unit: '組', min: 40, by: 'sets' }, name: '重ね線', desc: '始点と終点を決め、同じ線を何度もなぞるように一気に引く。', warmup: true, wdesc: '線を数本、それぞれ8回ほど重ねる' },
+      { id: 'l1-ghosted-lines', goal: { count: 50, unit: '本', min: 40, by: 'lines' }, name: 'ゴースティング線', desc: '点を2つ打ち、素振りしてから一発で結ぶ。', warmup: true, wdesc: '点を打って線を数本' },
+      { id: 'l1-ghosted-planes', goal: { count: 10, unit: '枚', min: 40, by: 'planes' }, name: 'ゴースティング平面', desc: '4点で平面を作り、辺と対角線をゴースティングで引く。', warmup: true, wdesc: '平面を2〜3枚' },
       { id: 'l1-ellipse-tables', goal: { min: 40 }, name: '楕円の表', desc: '枠の中に楕円を隙間なく並べる。2〜3周なぞるように描く。', warmup: true, wdesc: '楕円を1列だけ' },
-      { id: 'l1-ellipses-in-planes', goal: { count: 12, unit: '組', min: 40 }, name: '平面内の楕円', desc: 'ゴースティング平面の中に、4辺に接する楕円を描く。', warmup: true, wdesc: '平面と楕円を2〜3組' },
+      { id: 'l1-ellipses-in-planes', goal: { count: 12, unit: '組', min: 40, by: 'planes' }, name: '平面内の楕円', desc: 'ゴースティング平面の中に、4辺に接する楕円を描く。', warmup: true, wdesc: '平面と楕円を2〜3組' },
       { id: 'l1-funnels', goal: { count: 8, unit: 'こ', min: 40 }, name: '漏斗', desc: '中心線に沿って、幅が少しずつ変わる楕円を並べる。', warmup: true, wdesc: '漏斗を1つ' },
       { id: 'l1-plotted', goal: { min: 30 }, name: '透視図の箱', desc: '消失点から線を引いて、隠れた辺まで描き込んだ箱を作る。' },
       { id: 'l1-rough', goal: { min: 60 }, name: 'ラフパースの箱', desc: '地平線上の消失点に向けて箱を描き、線を延長してずれを確かめる。', warmup: true, wdesc: '箱を2〜3個' },

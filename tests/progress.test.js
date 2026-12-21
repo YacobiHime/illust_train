@@ -82,7 +82,7 @@ test('数える：同じ日に前の演習も描いていたら、その分を�
   Progress.learn(S, ex.id);
   Progress.adjust(S, ex.id, ex.goal.count);
   assert.strictEqual(Progress.isDone(S, ex), true);
-  assert.match(Progress.label(S, ex), /数えた形 51\/50本・描いた時間 0\/40分/);
+  assert.match(Progress.label(S, ex), /引いた線 51\/50本・描いた時間 0\/40分/);
 });
 
 test('前の版の記録を移す：手で付けた完了は完了のまま、手で数えた箱は数に入る（1回だけ）', () => {
@@ -112,4 +112,32 @@ test('絵から、離れて描いた形の数を数える（小さなごみと�
   assert.strictEqual(Progress.countShapes({ width: W, height: H, data }, Ink), 3);
   // 白紙は 0
   assert.strictEqual(Progress.countShapes({ width: W, height: H, data: new Uint8ClampedArray(W * H * 4).fill(255) }, Ink), 0);
+});
+
+test('数える：前の演習と数え方が違っても、前に数えたときの全体の数を引く', () => {
+  const day = {};
+  // ゴースティング線を描いて保存 → 線 30本（そのときの平面は 2 と数えられていた）
+  assert.strictEqual(Progress.recordCount(day, 'l1-ghosted-lines', 30, 'lines', { blobs: 9, lines: 30, sets: 28, planes: 2 }), 30);
+  // 同じキャンバスで平面を描く：平面は、線のときに数えていた 2 から数える
+  assert.strictEqual(Progress.recordCount(day, 'l1-ghosted-planes', 6, 'planes', { blobs: 12, lines: 54, sets: 50, planes: 6 }), 4);
+  assert.deepStrictEqual(day.drill_snap, { blobs: 12, lines: 54, sets: 50, planes: 6 });
+  // 数え直しても base は変わらない
+  assert.strictEqual(Progress.recordCount(day, 'l1-ghosted-planes', 7, 'planes', { blobs: 12, lines: 60, sets: 55, planes: 7 }), 5);
+  // 古い記録（drill_snap なし）は、前と同じく他の演習の last を引く
+  const old = { drill_counts: { 'l1-superimposed': { base: 0, last: 6 } } };
+  assert.strictEqual(Progress.recordCount(old, 'l1-ghosted-lines', 10, 'lines'), 4);
+});
+
+test('やった日の数と、進み具合の文', () => {
+  const S = state();
+  const ex = EX['l1-ghosted-lines'];
+  assert.strictEqual(Progress.daysOf(S, ex.id), 0);
+  S.days['2026-12-19'] = { drill_sec: { [ex.id]: 300 } };
+  S.days['2026-12-20'] = { drill_counts: { [ex.id]: { base: 0, last: 12 } } };
+  S.days['2026-12-21'] = { drill_sec: { 'l1-superimposed': 100 } };
+  Progress.addTime(S, ex.id, 600);
+  assert.strictEqual(Progress.daysOf(S, ex.id), 2);
+  assert.strictEqual(Progress.label(S, ex), '引いた線 12/50本・描いた時間 10/40分・やった日 2日');
+  assert.strictEqual(Progress.countWord(EX['l1-ghosted-planes']), '平面');
+  assert.strictEqual(Progress.countWord(EX['c250-boxes']), '数えた形');
 });
