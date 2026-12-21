@@ -39,6 +39,48 @@ function ellipse(img, cx, cy, a, b, deg, pen = 1.6) {
     dot(img, cx + lx * Math.cos(th) - ly * Math.sin(th), cy + lx * Math.sin(th) + ly * Math.cos(th), pen);
   }
 }
+/** 透視の箱の8つの角（画面の座標）。c … 中心 [x, y, z]、size … [幅, 高さ, 奥行き]、yaw・pitch … 回転（ラジアン） */
+function projectBox(W, H, c, size, yaw, pitch, f = 1600) {
+  const pts = [];
+  for (const sx of [-1, 1]) for (const sy of [-1, 1]) for (const sz of [-1, 1]) {
+    let x = sx * size[0] / 2, y = sy * size[1] / 2, z = sz * size[2] / 2;
+    [x, z] = [x * Math.cos(yaw) - z * Math.sin(yaw), x * Math.sin(yaw) + z * Math.cos(yaw)];
+    [y, z] = [y * Math.cos(pitch) - z * Math.sin(pitch), y * Math.sin(pitch) + z * Math.cos(pitch)];
+    x += c[0]; y += c[1]; z += c[2];
+    pts.push([W / 2 + (f * x) / z, H / 2 + (f * y) / z]);
+  }
+  return pts;
+}
+/** 箱の12本の辺（角の番号の組。1つの軸だけ違う角どうし） */
+const BOX_EDGES = [];
+for (let i = 0; i < 8; i++) for (let j = i + 1; j < 8; j++) if ([1, 2, 4].includes(i ^ j)) BOX_EDGES.push([i, j]);
+/** 箱を描く（隠れた辺も描く）。辺は少しはみ出し、少し弓なりにする */
+function drawBox(img, pts, r = Math.random, pen = 1.6) {
+  for (const [i, j] of BOX_EDGES) {
+    const a = pts[i], b = pts[j], dx = b[0] - a[0], dy = b[1] - a[1];
+    line(img, a[0] - dx * 0.03, a[1] - dy * 0.03, b[0] + dx * 0.04, b[1] + dy * 0.04, pen, (r() - 0.5) * 4, 0.5, i + j);
+  }
+}
+function box3d(img, c, size, yaw, pitch, r = Math.random) {
+  const pts = projectBox(img.width, img.height, c, size, yaw, pitch);
+  drawBox(img, pts, r);
+  return pts;
+}
+/** 紙に収まり、辺がどれも短すぎない箱を、ランダムに作る（収まらなければ null） */
+function randomBox(W, H, r, spread = 1) {
+  const sgn = () => (r() < 0.5 ? -1 : 1);
+  for (let tries = 0; tries < 50; tries++) {
+    const z = 2600 + r() * 1200;
+    const c = [(r() - 0.5) * W * spread * z / 1600, (r() - 0.5) * H * spread * z / 1600, z];
+    const sz = [300 + r() * 250, 300 + r() * 250, 300 + r() * 250].map((v) => v * z / 2600);
+    const pts = projectBox(W, H, c, sz, sgn() * (0.35 + r() * 0.5), sgn() * (0.3 + r() * 0.3));
+    if (pts.some(([x, y]) => x < 50 || y < 50 || x > W - 50 || y > H - 50)) continue;
+    if (BOX_EDGES.some(([i, j]) => Math.hypot(pts[i][0] - pts[j][0], pts[i][1] - pts[j][1]) < 70)) continue;
+    return pts;
+  }
+  return null;
+}
+
 /** いつも同じ並びになる乱数 */
 function rng(seed) {
   let s = seed >>> 0;
@@ -109,4 +151,41 @@ test('平面の中の楕円があっても、平面の数は変わらない。�
   assert.strictEqual(Strokes.countAll(img, Ink).planes, 2);
   const blank = Strokes.countAll(paper(400, 300), Ink);
   assert.deepStrictEqual([blank.blobs, blank.lines, blank.sets, blank.planes], [0, 0, 0, 0]);
+});
+
+test('箱：重なった箱も数える。離れた箱は1つずつ、線だけの絵は箱にならない', () => {
+  // 重なり合った箱（角どうしが触れて線がつながった箱は、線の数から見積もる）
+  for (const seed of [2, 5]) {
+    const img = paper(1600, 1200), r = rng(seed * 97 + 8);
+    let n = 0;
+    for (let i = 0; i < 8; i++) { const p = randomBox(1600, 1200, r); if (p) { drawBox(img, p, r); n++; } }
+    const c = Strokes.countAll(img, Ink);
+    assert.ok(c.blobs < n, `重なってかたまりが減っている（${c.blobs}）`);
+    assert.ok(Math.abs(c.boxes - n) <= 1, `箱 ${n}個 → ${c.boxes}`);
+  }
+  // 離れた箱
+  const img = paper(1600, 1200);
+  box3d(img, [-900, -500, 3000], [450, 420, 450], 0.6, 0.4);
+  box3d(img, [0, -450, 3000], [420, 380, 420], -0.5, 0.35);
+  box3d(img, [850, 450, 3000], [420, 420, 380], 0.4, -0.45);
+  const c = Strokes.countAll(img, Ink);
+  assert.strictEqual(c.boxes, 3);
+  assert.strictEqual(c.boxGroups.length, 3, '箱ごとに線のまとまりが1つ');
+  // 平行な線だけの絵は、箱のまとまりにならない
+  const lines = paper(1600, 1200);
+  for (let k = 0; k < 8; k++) line(lines, 100 + k * 170, 100, 200 + k * 160, 1000);
+  assert.strictEqual(Strokes.countAll(lines, Ink).boxGroups.length, 0);
+});
+
+test('平面：同じキャンバスにぽつんと引いた線があっても、平面の数は増えない', () => {
+  const img = paper(1600, 1200);
+  for (let k = 0; k < 14; k++) line(img, 80 + (k % 7) * 90, 100 + Math.floor(k / 7) * 500, 140 + (k % 7) * 95, 450 + Math.floor(k / 7) * 500);
+  const planes = [[[900, 150], [1250, 120], [1300, 420], [930, 450]], [[950, 650], [1400, 700], [1350, 1050], [1000, 1000]]];
+  for (const q of planes) {
+    for (let k = 0; k < 4; k++) line(img, ...q[k], ...q[(k + 1) % 4]);
+    line(img, ...q[0], ...q[2]); line(img, ...q[1], ...q[3]);
+  }
+  const c = Strokes.countAll(img, Ink);
+  assert.strictEqual(c.lines, 14 + 12);
+  assert.strictEqual(c.planes, 2);
 });

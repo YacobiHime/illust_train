@@ -4,6 +4,7 @@
 //   lines  … 引いたまっすぐな線の数（交わっていても1本ずつ数える）
 //   sets   … 重ね線の組の数（同じところを何度もなぞった線は1組）
 //   planes … 4つの角がある四角形（平面）の数。対角線があってもなくても1枚
+//   boxes  … 箱の数（角でつながった線のまとまりで、面が2つ以上あるもの）
 // まっすぐな線は、インクの点からハフ変換でいちばん多く点が乗る直線を探し、
 // その上で切れずに続いている部分を1本として取り出す、を繰り返して見つける。
 // main.js と テストで使う（Ink は inkcheck.js）。
@@ -229,12 +230,14 @@ const Strokes = (() => {
   }
 
   /**
-   * 4本の線が、端どうしで順に出会って輪になっているところを四角形（平面）として数える。
-   * 凸で、ねじれていないものだけ。対角線があっても、同じ4本の辺の四角形は1枚。→ [[{x, y} ×4], ...]
+   * 線の端どうしが出会うところ（角）と、4本の線が角で順に出会って囲む四角形の候補を探す。
+   * 四角形は凸で、ねじれていないものだけ。
+   * frac … 線の端から、線の長さのどれだけまでを角とみるか
+   * → { meets（端 = 線 × 2 + (0|1) → その端で出会う相手の端と、出会う点）, cands: [{ ps（4つの角）, ids（4本の線）, diag（対角線もある） }] }
    */
-  function quads(segs, sw) {
+  function cornerCands(segs, sw, frac = 0.25) {
     const m = segs.length;
-    const endTol = (s) => Math.max(3 * sw, 0.25 * s.len);
+    const endTol = (s) => Math.max(3 * sw, frac * s.len);
     const endPt = (i, e) => (e ? { x: segs[i].x1, y: segs[i].y1 } : { x: segs[i].x0, y: segs[i].y0 });
     // meets[端] … その端で出会う、ほかの線の端と出会うところ。端 = 線 × 2 + (0|1)
     const meets = Array.from({ length: 2 * m }, () => []);
@@ -303,8 +306,19 @@ const Strokes = (() => {
         }
       }
     }
-    // 重なった平面の辺どうしで、たまたまできた四角形を除く：
-    // 対角線まで引いてある四角形を先に取り、もう使った辺を2本以上使う四角形は数えない
+    return { meets, cands };
+  }
+
+  /**
+   * 平面（四角形）を数える。対角線があっても、同じ4本の辺の四角形は1枚。→ [[{x, y} ×4], ...]
+   * 重なった平面の辺どうしで、たまたまできた四角形を除く：
+   * 対角線まで引いてある四角形を先に取り、もう使った辺を2本以上使う四角形は数えない
+   */
+  function quads(segs, sw) {
+    return quadsFrom(cornerCands(segs, sw).cands);
+  }
+  function quadsFrom(cands) {
+    cands = cands.slice();
     cands.sort((p, q) => q.diag - p.diag);
     const usedSeg = new Set(), found = [];
     for (const q of cands) {
@@ -316,15 +330,44 @@ const Strokes = (() => {
   }
 
   /**
+   * 箱を数える。箱の辺は角で出会ってつながっている（重なった別の箱とは、辺の途中で交わるだけ）。
+   * 角でつながった線のまとまりのうち、線が6本以上あり、面（四角形）が2つ以上あるものを1つの箱とする。
+   * → [{ ids（線の番号）, faces（面の数）, n（このまとまりの箱の数） }]
+   */
+  function boxes(segs, sw) {
+    // 重なった箱の線どうしがたまたま端の近くで交わってもつながらないよう、角は線の端のすぐ近くだけ
+    const { meets, cands } = cornerCands(segs, sw, 0.1);
+    const parent = segs.map((_, i) => i);
+    const find = (i) => { while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; } return i; };
+    meets.forEach((list, e) => {
+      for (const t of list) {
+        const a = find(e >> 1), b = find(t.to >> 1);
+        if (a !== b) parent[Math.max(a, b)] = Math.min(a, b);
+      }
+    });
+    const groups = new Map();
+    segs.forEach((_, i) => {
+      const r = find(i);
+      if (!groups.has(r)) groups.set(r, { ids: [], faces: 0 });
+      groups.get(r).ids.push(i);
+    });
+    for (const q of cands) groups.get(find(q.ids[0])).faces++;
+    // 角どうしが重なった箱はつながってしまうので、線の数から箱の数を見積もる（箱1つは9〜12本）
+    return [...groups.values()].filter((g) => g.ids.length >= 6 && g.faces >= 2)
+      .map((g) => ({ ...g, n: Math.max(1, Math.round(g.ids.length / 11)) }));
+  }
+
+  /**
    * 絵の中のものを、全部の数え方で数える。img … { width, height, data }（RGBA）
-   * → { blobs, lines, sets, planes, segs（引いた線。元の画像の座標）, quads（見つかった四角形） }
+   * → { blobs, lines, sets, planes, boxes（数）, segs（引いた線）, setSegs（重ね線の組）, quads（見つかった四角形）,
+   *     boxGroups（箱ごとの線）, blobBoxes（離れた形の囲み） }（座標は元の画像の画素）
    */
   function countAll(img, Ink) {
     const pr = prepare(img, Ink);
-    if (!pr) return { blobs: 0, lines: 0, sets: 0, planes: 0, segs: [], quads: [] };
+    if (!pr) return { blobs: 0, lines: 0, sets: 0, planes: 0, boxes: 0, segs: [], setSegs: [], quads: [], boxGroups: [], blobBoxes: [] };
     const { cc, keep, sw, minLen } = pr;
     let lines = 0, sets = 0;
-    const all = [];
+    const all = [], short = [], setSegs = [], blobBoxes = [];
     const segLen = 2 * minLen; // 引いた線として数える長さ（端の点・交わりの残りを数えないよう、形より長め）
     for (const c of keep) {
       const { xs, ys } = compPts(cc, c);
@@ -332,25 +375,40 @@ const Strokes = (() => {
       const L = segments(xs, ys, sw, segLen, false);
       lines += Math.max(1, L.segs.length);
       all.push(...L.segs);
-      sets += Math.max(1, segments(xs, ys, sw, segLen, true).segs.length);
+      const St = segments(xs, ys, sw, segLen, true);
+      sets += Math.max(1, St.segs.length);
+      setSegs.push(...St.segs);
+      // 箱の奥へ向かう短い辺も取れるよう、短い線まで取り出す
+      short.push(...segments(xs, ys, sw, minLen, false).segs);
+      blobBoxes.push(c.box);
     }
-    const qs = quads(all, sw);
+    const corners = cornerCands(all, sw);
+    const qs = quadsFrom(corners.cands);
+    // 両端が角になっている線（平面の辺や対角線。ぽつんと引いた線は入らない）
+    const cornerLines = all.filter((_, i) => corners.meets[2 * i].length && corners.meets[2 * i + 1].length).length;
+    const bx = boxes(short, sw);
     const f = cc.f;
     const big = (p) => ({ x: p.x * f, y: p.y * f });
+    const bigSeg = (s) => ({ x0: s.x0 * f, y0: s.y0 * f, x1: s.x1 * f, y1: s.y1 * f, len: s.len * f });
     return {
-      // 平面：見つかった四角形の数か、引いた線の数 ÷ 6（辺4本＋対角線2本）の多い方。
+      // 平面：見つかった四角形の数か、両端が角になっている線の数 ÷ 6（辺4本＋対角線2本）の多い方。
       // たくさん重なった平面は角がまぎれて四角形として見つけにくいが、線の数は崩れにくい
-      blobs: keep.length, lines, sets, planes: Math.max(qs.length, Math.floor(lines / 6)),
-      segs: all.map((s) => ({ x0: s.x0 * f, y0: s.y0 * f, x1: s.x1 * f, y1: s.y1 * f, len: s.len * f })),
+      // 箱：角でつながった箱の数か、離れた形の数の多い方（線が角で出会わない描き方でも、離れていれば数える）
+      blobs: keep.length, lines, sets, planes: Math.max(qs.length, Math.floor(cornerLines / 6)), cornerLines,
+      boxes: Math.max(bx.reduce((t, g) => t + g.n, 0), keep.length),
+      segs: all.map(bigSeg),
+      setSegs: setSegs.map(bigSeg),
       quads: qs.map((q) => q.map(big)),
+      boxGroups: bx.map((g) => g.ids.map((i) => bigSeg(short[i]))),
+      blobBoxes,
     };
   }
 
   /** 数え方の名前 → 結果の数 */
   const pick = (all, by) => all[by] != null ? all[by] : all.blobs;
-  const KINDS = ['blobs', 'lines', 'sets', 'planes'];
+  const KINDS = ['blobs', 'lines', 'sets', 'planes', 'boxes'];
 
-  return { prepare, segments, merge, quads, countAll, pick, KINDS };
+  return { prepare, segments, merge, cornerCands, quads, boxes, countAll, pick, KINDS };
 })();
 
 if (typeof module !== 'undefined') module.exports = Strokes;

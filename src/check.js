@@ -20,7 +20,10 @@ const Check = (() => {
   const C = {
     path: null, name: '', date: '', W: 0, H: 0, k: 1, img: null, items: [],
     z: 1, fit: true, sel: -1, drag: null, busy: false, loadSeq: 0, clearArmed: false,
+    show: '', counted: null, counting: false,
   };
+  // show … 絵に重ねて見せる、数えたもの（strokes.js の数え方の名前。'' は重ねない）
+  // counted … 開いている絵を数えた結果（Strokes.countAll。座標は計算に使った画像の画素）
 
   // ---------- 値 ----------
   const num = (v, d = 3) => (Number.isFinite(v) ? Math.round(v * 10 ** d) / 10 ** d : 0);
@@ -152,6 +155,10 @@ const Check = (() => {
       date: src.date || (saved && saved.date) || todayKey,
     });
     C.items = saved ? saved.items.map((i) => ({ kind: i.kind, m: { ...i.m }, dots: [] })) : [];
+    C.counted = null;
+    // 数える演習の絵なら、その数え方で数えたものを重ねる
+    const by = countKindOf(src.path, C.date, saved);
+    if (by) { C.show = by; $('#ck-show').value = by; }
     $('#ck-empty').hidden = true;
     $('#ck-stage').hidden = false;
     applyZoom();
@@ -271,6 +278,97 @@ const Check = (() => {
     renderAll();
   }
 
+  // ---------- 数えたものを重ねる ----------
+  const SHOW_LABEL = { lines: '引いた線', sets: '重ね線の組', planes: '平面', boxes: '箱', blobs: '離れた形' };
+  const SHOW_UNIT = { lines: '本', sets: '組', planes: '枚', boxes: 'こ', blobs: 'こ' };
+
+  /** この絵を数えるときの数え方：記録に付いた演習か、その日の課題で数えた演習のもの（無ければ ''） */
+  function countKindOf(path, date, saved) {
+    const byOf = (id) => (EX[id] && EX[id].goal && EX[id].goal.by) || '';
+    if (saved && saved.ex) return byOf(saved.ex);
+    if (Study.kindFromName(path) !== 'drill') return '';
+    const dc = (S.days[date] && S.days[date].drill_counts) || {};
+    const ids = Object.keys(dc).filter(byOf);
+    return ids.length ? byOf(ids[ids.length - 1]) : '';
+  }
+
+  /** 開いている絵を数える（まだなら） */
+  async function ensureCounted() {
+    if (!C.img || C.counted || C.counting) return;
+    C.counting = true;
+    const seq = C.loadSeq;
+    renderCount();
+    await new Promise((r) => setTimeout(r, 30)); // 表示を先に出す
+    try {
+      const res = Strokes.countAll(C.img, Ink);
+      if (seq === C.loadSeq) C.counted = res;
+    } catch (e) {
+      toast(`数えられませんでした（${e}）`);
+    }
+    C.counting = false;
+    renderOverlay();
+    renderCount();
+  }
+
+  /** 数えたものの SVG（元の画像の画素の座標） */
+  function countSvg() {
+    const r = C.counted;
+    if (!C.show || !r) return '';
+    const k = C.k || 1, z = C.z || 1;
+    const fs = 13 / z, halo = 3 / z;
+    const P = (v) => num(v / k, 1);
+    const col = (i) => `hsl(${(i * 137.5) % 360} 75% 42%)`;
+    const label = (x, y, t, i) => `<text class="ck-cnt-num" x="${P(x)}" y="${P(y)}" font-size="${fs}" stroke-width="${halo}" style="fill:${col(i)}">${t}</text>`;
+    const segLine = (s, i) => `<line class="ck-cnt-line" x1="${P(s.x0)}" y1="${P(s.y0)}" x2="${P(s.x1)}" y2="${P(s.y1)}" style="stroke:${col(i)}"/>`;
+    // 番号は線の真ん中から少しずらす（対角線どうしの番号が、交わるところで重ならないように）
+    const mid = (s, i) => { const t = 0.32 + (i % 3) * 0.18; return [s.x0 + (s.x1 - s.x0) * t, s.y0 + (s.y1 - s.y0) * t]; };
+    let html = '';
+    if (C.show === 'lines' || C.show === 'sets') {
+      const segs = C.show === 'lines' ? r.segs : r.setSegs;
+      html = segs.map((s, i) => segLine(s, i) + label(...mid(s, i), i + 1, i)).join('');
+    } else if (C.show === 'planes') {
+      html = r.quads.map((q, i) => {
+        const cx = q.reduce((t, p) => t + p.x, 0) / 4, cy = q.reduce((t, p) => t + p.y, 0) / 4;
+        return `<polygon class="ck-cnt-area" points="${q.map((p) => `${P(p.x)},${P(p.y)}`).join(' ')}" style="stroke:${col(i)};fill:${col(i)}"/>` + label(cx, cy, i + 1, i);
+      }).join('');
+    } else if (C.show === 'boxes') {
+      let no = 0;
+      html = r.boxGroups.map((g, i) => {
+        const xs = g.flatMap((s) => [s.x0, s.x1]), ys = g.flatMap((s) => [s.y0, s.y1]);
+        const cx = (Math.min(...xs) + Math.max(...xs)) / 2, cy = (Math.min(...ys) + Math.max(...ys)) / 2;
+        const n = Math.max(1, Math.round(g.length / 11));
+        const t = n > 1 ? `${no + 1}〜${no + n}` : `${no + 1}`;
+        no += n;
+        return g.map((s) => segLine(s, i)).join('') + label(cx, cy, t, i);
+      }).join('');
+    } else if (C.show === 'blobs') {
+      html = r.blobBoxes.map((b, i) => `<rect class="ck-cnt-box" x="${P(b.x)}" y="${P(b.y)}" width="${P(b.w)}" height="${P(b.h)}" style="stroke:${col(i)}"/>` + label(b.x, b.y - 4 * k / z, i + 1, i)).join('');
+    }
+    return `<g class="ck-cnt">${html}</g>`;
+  }
+
+  /** 横の欄：この絵で数えたもの */
+  function renderCount() {
+    const el = $('#ck-count');
+    if (!el) return;
+    if (!C.path || !C.show) { el.innerHTML = ''; return; }
+    if (C.counting || !C.counted) { el.innerHTML = '<p class="muted">数えています…</p>'; return; }
+    const r = C.counted;
+    const parts = ['lines', 'sets', 'planes', 'boxes', 'blobs'].map((key) =>
+      `<span class="${key === C.show ? 'on' : ''}">${SHOW_LABEL[key]} <b>${r[key]}</b>${SHOW_UNIT[key]}</span>`).join('');
+    let note = '';
+    if (C.show === 'planes' && r.planes > r.quads.length) {
+      note = `四角形として見つけたのは ${r.quads.length}枚です。重なって角が見分けにくいので、数は「両端が角になっている線 ${r.cornerLines}本 ÷ 6」で見積もりました。`;
+    } else if (C.show === 'boxes') {
+      const inGroups = r.boxGroups.reduce((t, g) => t + Math.max(1, Math.round(g.length / 11)), 0);
+      note = inGroups < r.boxes ? `線が角でつながった箱は ${inGroups}こ。離れた形が ${r.blobs}こあるので、そちらを数にしました。` : '色ごとに、角でつながった線のまとまりです。角どうしが触れた箱は、まとめて「1〜3」のように番号を付けます。';
+    } else if (C.show === 'sets') {
+      note = '何度もなぞった線は、1組として1本で表します。';
+    }
+    el.innerHTML = `<div class="ck-count-head">この絵で数えたもの</div><div class="ck-count-vals">${parts}</div>${note ? `<p class="muted">${note}</p>` : ''}
+      <p class="muted">課題の進み具合は、この数から同じ日の前の演習の分を引いて数えます。違っていたら、レッスンの画面の ± で直せます。</p>`;
+  }
+
   async function autoFind() {
     if (!C.img || C.busy) return;
     C.busy = true;
@@ -351,7 +449,7 @@ const Check = (() => {
     if (!C.W) { svg.innerHTML = ''; return; }
     const z = C.z || 1;
     const rr = 3.5 / z, fs = 14 / z, halo = 3 / z;
-    let html = C.items.map((it, i) => {
+    let html = countSvg() + C.items.map((it, i) => {
       const m = it.m;
       let g = it.kind === 'ellipse'
         ? `<ellipse class="ck-fit" cx="${m.cx}" cy="${m.cy}" rx="${m.a}" ry="${m.b}" transform="rotate(${m.th} ${m.cx} ${m.cy})"/>`
@@ -565,6 +663,8 @@ const Check = (() => {
 
   function renderAll() {
     renderOverlay();
+    renderCount();
+    if (C.show && C.img && !C.counted) ensureCounted();
     renderList();
     renderSummary();
     renderRecent();
@@ -641,6 +741,10 @@ const Check = (() => {
 
     window.addEventListener('resize', () => { if (C.fit && $('#page-check').classList.contains('active')) applyZoom(); });
 
+    $('#ck-show').addEventListener('change', (ev) => {
+      C.show = ev.target.value;
+      renderAll();
+    });
     $('#ck-file').addEventListener('change', (ev) => {
       const f = ev.target.files && ev.target.files[0];
       ev.target.value = '';

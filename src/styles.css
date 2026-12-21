@@ -786,3 +786,16 @@ body.in-session .now-body.no-fig { grid-template-columns: 1fr; }
 .cal-detail dd { margin: 0; }
 .cal-detail .pill { display: inline-block; margin: 0 4px 4px 0; }
 .cal-list { margin: 0; padding-left: 1.1em; }
+
+/* チェック：数えたものを重ねる */
+.ck-cnt-line { stroke-width: 3; vector-effect: non-scaling-stroke; opacity: 0.85; }
+.ck-cnt-area { stroke-width: 2.5; fill-opacity: 0.12; vector-effect: non-scaling-stroke; }
+.ck-cnt-box { fill: none; stroke-width: 2; stroke-dasharray: 6 4; vector-effect: non-scaling-stroke; }
+.ck-cnt-num { font-weight: 700; paint-order: stroke; stroke: #fff; text-anchor: middle; dominant-baseline: middle; }
+.ck-count { margin: 8px 0; font-size: 13px; }
+.ck-count-head { font-weight: 700; margin-bottom: 4px; }
+.ck-count-vals { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.ck-count-vals span { color: var(--muted); }
+.ck-count-vals span.on { color: var(--ink); }
+.ck-count-vals span.on b { color: var(--accent); }
+.ck-count p { margin: 6px 0 0; font-size: 12px; }

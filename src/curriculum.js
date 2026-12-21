@@ -5,7 +5,7 @@
 //   wdesc       … ウォームアップでやる量の目安
 //   optional    … 任意（終わらなくても次へ進める）
 //   goal        … 完了の目安（このアプリでの目安）。{ count: 描いた形の数, unit: 数え方, min: 描いた分数,
-//                   by: 絵からの数え方（strokes.js。lines 引いた線・sets 重ね線の組・planes 平面。無ければ離れた形のかたまり） }
+//                   by: 絵からの数え方（strokes.js。lines 引いた線・sets 重ね線の組・planes 平面・boxes 箱。無ければ離れた形のかたまり） }
 //                 課題の時間に保存した絵から形の数を数え、count か min のどちらかに届いたら完了（学ぶのクイズも必要）。
 //                 count が無い演習は時間だけ、どちらも無い演習（レッスン0）は学ぶだけで完了
 
@@ -32,7 +32,7 @@ const CURRICULUM = [
       { id: 'l1-plotted', goal: { min: 30 }, name: '透視図の箱', desc: '消失点から線を引いて、隠れた辺まで描き込んだ箱を作る。' },
       { id: 'l1-rough', goal: { min: 60 }, name: 'ラフパースの箱', desc: '地平線上の消失点に向けて箱を描き、線を延長してずれを確かめる。', warmup: true, wdesc: '箱を2〜3個' },
       { id: 'l1-rotated', goal: { min: 60 }, name: '回転する箱', desc: '少しずつ回転させた箱を並べ、立体を頭の中で回す。' },
-      { id: 'l1-organic', goal: { count: 30, unit: 'こ', min: 60 }, name: '自由配置の箱', desc: '大きさと向きを変えた箱を、手前から奥へ流れるように置く。', warmup: true, wdesc: '箱を数個' },
+      { id: 'l1-organic', goal: { count: 30, unit: 'こ', min: 60, by: 'boxes' }, name: '自由配置の箱', desc: '大きさと向きを変えた箱を、手前から奥へ流れるように置く。', warmup: true, wdesc: '箱を数個' },
     ],
   },
   {
@@ -40,7 +40,7 @@ const CURRICULUM = [
     url: 'https://drawabox.com/lesson/250boxes/2/about',
     effect: '体の向き・あおり・俯瞰の感覚',
     exercises: [
-      { id: 'c250-boxes', goal: { count: 250, unit: 'こ' }, name: '箱を250個描く', desc: '消失点を意識し、大きさと角度を変えた箱を描き続ける。1日数個ずつのマラソンで。', warmup: true, wdesc: '箱を2〜3個' },
+      { id: 'c250-boxes', goal: { count: 250, unit: 'こ', by: 'boxes' }, name: '箱を250個描く', desc: '消失点を意識し、大きさと角度を変えた箱を描き続ける。1日数個ずつのマラソンで。', warmup: true, wdesc: '箱を2〜3個' },
     ],
   },
   {

@@ -6,7 +6,7 @@
 //          日ごとに S.days[日].drill_counts[id] = { base, last } を持つ。
 //          base … その演習を始めたとき、キャンバスにもうあった形の数（同じ日に前の演習も描いた場合）
 //          last … 最後に数えた、キャンバス全体の形の数。その日の分 = last − base
-//          数え方は演習ごとに goal.by（strokes.js：blobs かたまり・lines 線・sets 重ね線の組・planes 平面）。
+//          数え方は演習ごとに goal.by（strokes.js：blobs かたまり・lines 線・sets 重ね線の組・planes 平面・boxes 箱）。
 //          S.days[日].drill_snap … 最後に数えたときの、キャンバス全体の数（数え方ごと）。
 //          その日はじめて数える演習の base は、ここから取る（前の演習と数え方が違っても引ける）
 //          数え間違いは S.ex_progress[id].adj（±）で直す
@@ -141,7 +141,7 @@ const Progress = (() => {
     return n;
   }
 
-  const COUNT_WORD = { lines: '引いた線', sets: '重ね線', planes: '平面' };
+  const COUNT_WORD = { lines: '引いた線', sets: '重ね線', planes: '平面', boxes: '箱' };
   /** 数えるものの名前（「引いた線」など） */
   const countWord = (ex) => COUNT_WORD[ex.goal && ex.goal.by] || '数えた形';
 

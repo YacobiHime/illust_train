@@ -139,5 +139,6 @@ test('やった日の数と、進み具合の文', () => {
   assert.strictEqual(Progress.daysOf(S, ex.id), 2);
   assert.strictEqual(Progress.label(S, ex), '引いた線 12/50本・描いた時間 10/40分・やった日 2日');
   assert.strictEqual(Progress.countWord(EX['l1-ghosted-planes']), '平面');
-  assert.strictEqual(Progress.countWord(EX['c250-boxes']), '数えた形');
+  assert.strictEqual(Progress.countWord(EX['c250-boxes']), '箱');
+  assert.strictEqual(Progress.countWord(EX['l1-funnels']), '数えた形');
 });

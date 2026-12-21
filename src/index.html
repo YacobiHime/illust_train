@@ -245,6 +245,17 @@
             <button class="small" data-action="ck-auto" title="ほかの線と離れている楕円・直線を、まとめて測る">全部を自動で探す</button>
             <button class="small ghost" data-action="ck-clear">この絵の結果を消す</button>
             <span class="ck-sep"></span>
+            <label class="ck-kind-label" title="課題の進み具合を数えたものを、絵に重ねて見る">数えたものを
+              <select id="ck-show">
+                <option value="">重ねない</option>
+                <option value="lines">引いた線</option>
+                <option value="sets">重ね線の組</option>
+                <option value="planes">平面</option>
+                <option value="boxes">箱</option>
+                <option value="blobs">離れた形</option>
+              </select>
+            </label>
+            <span class="ck-sep"></span>
             <span class="ck-zoom">
               <button class="small ghost" data-action="ck-zoom" data-z="fit">全体</button>
               <button class="small ghost" data-action="ck-zoom" data-z="out" title="縮小（Ctrl＋ホイール）">−</button>
@@ -262,6 +273,7 @@
             </div>
             <aside class="ck-side">
               <div id="ck-info" class="ck-info"></div>
+              <div id="ck-count" class="ck-count"></div>
               <div id="ck-summary"></div>
               <div id="ck-list" class="ck-list"></div>
             </aside>
