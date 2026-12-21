@@ -103,7 +103,7 @@ function dayRecord(key) {
     S.days[key] = {
       checks: { warmup: false, drill: false, free: false, memo: false }, memo: '', warmup_picks: [], sessions: 0,
       gestures: 0, heads: 0, figures: 0, ok: false, draw_sec: 0, rest: false, quiet: false, mood_before: 0, mood_after: 0, next: '',
-      copy_offer: [], copy_rerolls: 0, copy_pick: '', drill_counts: {},
+      copy_offer: [], copy_rerolls: 0, copy_pick: '', drill_counts: {}, drill_sec: {},
     };
   }
   return S.days[key];
@@ -147,6 +147,7 @@ function progressChanged({ quiet = false } = {}) {
   S.completed = Progress.completedIds(S, ALL_EX);
   S.box_count = Progress.countOf(S, 'c250-boxes');
   const added = S.completed.filter((id) => !before.has(id));
+  Progress.markDone(S, added, todayKey);
   save();
   if (added.length) {
     toast(`「${added.map((id) => EX[id].name).join('」「')}」が目安に届いたので、完了にしました。次の時間から、次の演習がメニューに出ます`);
@@ -277,6 +278,9 @@ function flushExTime() {
   const sec = Math.floor(EXT.ms / 1000);
   EXT.ms -= sec * 1000;
   Progress.addTime(S, EXT.id, sec);
+  const day = dayRecord(T.dayKey || todayKey);
+  if (!day.drill_sec) day.drill_sec = {};
+  day.drill_sec[EXT.id] = (day.drill_sec[EXT.id] || 0) + sec;
   progressChanged({ quiet: true });
 }
 
@@ -737,11 +741,11 @@ function autoSave(next, onSaved) {
 }
 
 // ---------- 課題の絵を数える ----------
-/** 課題の項目なら、保存したあとに数える関数（数える演習でなければ null） */
+/** 課題の項目なら、保存したあとに数える・測る関数（数える演習でも線・楕円の演習でもなければ null） */
 function countAfterSave(p) {
   if (!p || p.kind !== 'drawabox' || !p.exId) return null;
   const ex = EX[p.exId];
-  if (!ex || !ex.goal || !ex.goal.count) return null;
+  if (!ex || !((ex.goal && ex.goal.count) || Check.LINE_EXERCISES.includes(ex.id))) return null;
   const day = T.dayKey || todayKey;
   return () => countDrill(ex.id, day);
 }
@@ -757,10 +761,10 @@ async function drillCanvasOf(day) {
   return hit[0] || null;
 }
 
-/** 画像を読み込んで、画素（白い紙の上）にする。長い辺は 1600 まで縮める */
-async function loadPixels(path) {
+/** 画像を読み込んで、画素（白い紙の上）にする。長い辺は max まで縮める。→ { img, k（縮め具合） } */
+async function loadPixelsScaled(path, max) {
   const bmp = await createImageBitmap(new Blob([await Backend.readImage(path)]));
-  const k = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
+  const k = Math.min(1, max / Math.max(bmp.width, bmp.height));
   const cv = document.createElement('canvas');
   cv.width = Math.max(1, Math.round(bmp.width * k));
   cv.height = Math.max(1, Math.round(bmp.height * k));
@@ -769,12 +773,19 @@ async function loadPixels(path) {
   ctx.fillRect(0, 0, cv.width, cv.height);
   ctx.drawImage(bmp, 0, 0, cv.width, cv.height);
   if (bmp.close) bmp.close();
-  return ctx.getImageData(0, 0, cv.width, cv.height);
+  return { img: ctx.getImageData(0, 0, cv.width, cv.height), k };
 }
+/** 数えるための画素（長い辺 1600 まで） */
+const loadPixels = async (path) => (await loadPixelsScaled(path, 1600)).img;
 
-/** その日の課題の絵から、描いた形の数を数えて、演習の進み具合に入れる。manual … ボタンから（結果を必ず知らせる） */
+/**
+ * その日の課題の絵から、描いた形の数を数えて演習の進み具合に入れる。線・楕円の演習なら、うまさも測って記録する。
+ * manual … ボタンから（結果を必ず知らせる）
+ */
 async function countDrill(id, day, manual = false) {
   const ex = EX[id];
+  const counts = !!(ex.goal && ex.goal.count);
+  const measures = Check.LINE_EXERCISES.includes(id);
   try {
     const item = await drillCanvasOf(day);
     if (!item) {
@@ -783,10 +794,22 @@ async function countDrill(id, day, manual = false) {
         : '作品のフォルダが決まっていないので数えられませんでした（SAI2 を一度開くと決まります）。描いた時間で進みます');
       return;
     }
-    const n = Progress.countShapes(await loadPixels(item.path), Ink);
-    const got = Progress.recordCount(dayRecord(day), id, n);
-    progressChanged();
-    toast(`課題の絵を数えました：「${ex.name}」${got}${ex.goal.unit || ''}（${jpDate(day)}の分）。違っていたら、レッスンの画面の ± で直せます`);
+    const msgs = [];
+    if (counts) {
+      const n = Progress.countShapes(await loadPixels(item.path), Ink);
+      const got = Progress.recordCount(dayRecord(day), id, n);
+      progressChanged();
+      msgs.push(`課題の絵を数えました：「${ex.name}」${got}${ex.goal.unit || ''}（${jpDate(day)}の分）。違っていたら、レッスンの画面の ± で直せます。`);
+    }
+    if (measures) {
+      const { img, k } = await loadPixelsScaled(item.path, Check.MAX_SIDE);
+      await new Promise((r) => setTimeout(r, 30)); // 測る前に画面を動かしておく
+      const key = item.source || item.path;
+      const r = Check.autoRecord({ path: key, name: Study.fileName(key), date: day, ex: id }, img, k);
+      msgs.push(Check.autoText(r));
+      if ($('#page-history').classList.contains('active')) renderHistory();
+    }
+    if (msgs.length) toast(msgs.join(' '));
   } catch (e) {
     if (manual) toast('絵を数えられませんでした：' + e);
   }
@@ -891,7 +914,11 @@ function renderNow() {
       ? `<button class="small" data-action="learn-open" data-id="${esc(ex.id)}">要点を見直す</button>`
       : `<button class="small primary" data-action="learn-open" data-id="${esc(ex.id)}">まず要点を学ぶ（読む＋クイズ）</button>`);
     if (Check.LINE_EXERCISES.includes(ex.id)) btns.push('<button class="small" data-action="ck-open-today" title="書き出した画像で、楕円・直線のずれを測る">書き出した絵をチェック</button>');
-    if (ex.goal && ex.goal.count && Backend.isTauri) btns.push(`<button class="small" data-action="count-now" data-id="${esc(ex.id)}" title="今日の「課題」のキャンバスを保存してから押すと、描いた形の数を数えます（課題の時間が終わると自動で数えます）">今の絵を数える</button>`);
+    const counts = !!(ex.goal && ex.goal.count), measures = Check.LINE_EXERCISES.includes(ex.id);
+    if ((counts || measures) && Backend.isTauri) {
+      const what = counts && measures ? '数えて、線のうまさを測ります' : counts ? '描いた形の数を数えます' : '線のうまさを測ります';
+      btns.push(`<button class="small" data-action="count-now" data-id="${esc(ex.id)}" title="今日の「課題」のキャンバスを保存してから、${what}（課題の時間が終わると自動で行います）">${counts ? '今の絵を数える' : '今の絵を測る'}</button>`);
+    }
     extra += exProgressHtml(ex);
     if (ex.lesson.id !== 'l0') extra += `<p class="now-rules">SAI2で描くときのルール：${esc(SAI2_RULES)}</p>`;
   } else if (p.kind === 'review') {
@@ -1629,7 +1656,7 @@ function renderWeek() {
     histGalleryLoading = true;
     loadGallery().catch(() => {}).finally(() => {
       histGalleryLoading = false;
-      if (G.items.length && $('#page-history').classList.contains('active')) renderWeek();
+      if (G.items.length && $('#page-history').classList.contains('active')) { renderWeek(); renderCalendar(); }
     });
   }
   const s = Habit.weekSummary(S.days, monday, { items: G.items, kindOf, mistakes: S.mistakes, inkChecks: S.ink_checks });
@@ -1698,8 +1725,54 @@ function renderWeek() {
     <div class="wk-did"><span class="muted">${weekOff === 0 ? '今週' : 'この週'}やったこと：</span>${did.length ? did.map(([k, v]) => `<span class="pill">${esc(k)} ${esc(v)}</span>`).join('') : '<span class="muted">まだありません</span>'}</div>`;
 }
 
+// ---------- カレンダー（1か月。calendar.js） ----------
+const CAL = { y: 0, m: 0, sel: '' };
+function calCtx() {
+  return { items: G.items, kindOf, rested: Habit.rested };
+}
+function renderCalendar() {
+  if (!CAL.y) { CAL.y = Number(todayKey.slice(0, 4)); CAL.m = Number(todayKey.slice(5, 7)); }
+  if (!CAL.sel || CAL.sel > todayKey) CAL.sel = todayKey;
+  const ctx = calCtx();
+  const thisMonth = CAL.y === Number(todayKey.slice(0, 4)) && CAL.m === Number(todayKey.slice(5, 7));
+  $('#cal-title').textContent = `${CAL.y}年${CAL.m}月`;
+  $('[data-action="cal-next"]').disabled = thisMonth;
+  const first = Habit.firstDay(S.days);
+  $('[data-action="cal-prev"]').disabled = !first || `${CAL.y}-${String(CAL.m).padStart(2, '0')}` <= first.slice(0, 7);
+  const sum = Calendar.monthSummary(S, CAL.y, CAL.m, todayKey, ctx);
+  const tiles = [
+    ['描いた日', `${sum.days}<small>日</small>`],
+    ['タイマーで描いた時間', Calendar.minText(sum.sec).replace('時間', '<small>時間</small>').replace(/分$/, '<small>分</small>')],
+    ['完了した演習', `${sum.done}<small>こ</small>`],
+    ['線のうまさを測った絵', `${sum.inks}<small>枚</small>`],
+  ].map(([k, v]) => `<div class="stat"><div class="stat-v">${v}</div><div class="stat-k">${k}</div></div>`).join('');
+  const DOW = ['月', '火', '水', '木', '金', '土', '日'];
+  const grid = Calendar.monthGrid(CAL.y, CAL.m).map((wk) => wk.map((k) => Calendar.cellHtml(S, k, { todayKey, sel: CAL.sel, ctx })).join('')).join('');
+  const names = {};
+  for (const id of Object.keys(EX)) names[id] = { name: EX[id].name, unit: (EX[id].goal && EX[id].goal.unit) || '' };
+  const p = (v) => (v < 1 ? v.toFixed(2) : v.toFixed(1)) + '%';
+  const inkText = (c) => {
+    const st = Check.stats(c.items);
+    const parts = [];
+    if (st.line.n) parts.push(`直線${st.line.n}本 ぶれ ${p(st.line.wob)}`);
+    if (st.ellipse.n) parts.push(`楕円${st.ellipse.n}個 形のずれ ${p(st.ellipse.err)}`);
+    return `${c.name}：${parts.join('・')}${c.ex ? '（自動）' : ''}`;
+  };
+  const kindNames = { drill: '課題の絵', free: '自由描き', warmup: 'ウォームアップ', copy: '模写', other: 'そのほか' };
+  const inMonth = CAL.sel.slice(0, 7) === `${CAL.y}-${String(CAL.m).padStart(2, '0')}`;
+  $('#calendar').innerHTML = `
+    <div class="stats">${tiles}</div>
+    <div class="cal-wrap">
+      <div class="cal-grid">${DOW.map((d, i) => `<span class="cal-dow${i >= 5 ? ' we' : ''}">${d}</span>`).join('')}${grid}</div>
+      <div class="cal-side">${inMonth ? Calendar.detailHtml(S, CAL.sel, { ctx, names, inkText, kindNames, todayKey }) : '<p class="muted">日付を押すと、その日にやったことが出ます。</p>'}</div>
+    </div>
+    <p class="wk-legend muted">色の濃さ：タイマーで描いた分（1〜9分・10〜19分・20〜39分・40分以上）。完：演習を完了　学：要点を学んだ　測：線のうまさを測った　休：休み券</p>`;
+}
+
 function renderHistory() {
   renderWeek();
+  // 作品の数をカレンダーにも出すので、読み終わったら描き直す（renderWeek が読み始める）
+  renderCalendar();
   const activeDays = Object.keys(S.days).filter(activeDay);
   const sessions = Object.values(S.days).reduce((a, d) => a + (d.sessions || 0), 0);
   const gestures = Object.values(S.days).reduce((a, d) => a + (d.gestures || 0), 0);
@@ -2197,6 +2270,13 @@ document.addEventListener('click', (ev) => {
     case 'compare-first': compareFirst(); break;
     case 'clear-compare': G.compare = [null, null]; renderCompare(); break;
     case 'week-prev': weekOff++; renderWeek(); break;
+    case 'cal-prev': case 'cal-next': {
+      const n = Calendar.shift(CAL.y, CAL.m, btn.dataset.action === 'cal-prev' ? -1 : 1);
+      CAL.y = n.y; CAL.m = n.m;
+      renderCalendar();
+      break;
+    }
+    case 'cal-day': CAL.sel = btn.dataset.key; renderCalendar(); break;
     case 'week-next': weekOff = Math.max(0, weekOff - 1); renderWeek(); break;
     case 'pc-compare': {
       const a = G.items.find((i) => i.rel === btn.dataset.a);

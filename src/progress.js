@@ -12,7 +12,7 @@
 // main.js と テストで使う（Ink は inkcheck.js。数えるときだけ使う）。
 
 const Progress = (() => {
-  const blank = () => ({ learned: false, learned_on: '', sec: 0, adj: 0, legacy: false });
+  const blank = () => ({ learned: false, learned_on: '', sec: 0, adj: 0, legacy: false, done_on: '' });
 
   /** 演習の記録（無ければ作る） */
   function rec(S, id) {
@@ -72,6 +72,13 @@ const Progress = (() => {
     r.learned = true;
     if (!r.learned_on) r.learned_on = day || '';
   }
+  /** 完了になった日を記録する（前に記録した日は変えない） */
+  function markDone(S, ids, day) {
+    for (const id of ids) {
+      const r = rec(S, id);
+      if (!r.done_on && !r.legacy) r.done_on = day || '';
+    }
+  }
   /** 数を手で直す（合計が 0 未満にはしない） */
   function adjust(S, id, n) {
     const r = rec(S, id);
@@ -128,7 +135,7 @@ const Progress = (() => {
     return parts.join('・');
   }
 
-  return { rec, countOf, minutesOf, goalMet, isDone, ratio, completedIds, addTime, learn, adjust, recordCount, migrate, countShapes, label };
+  return { rec, countOf, minutesOf, goalMet, isDone, ratio, completedIds, addTime, learn, markDone, adjust, recordCount, migrate, countShapes, label };
 })();
 
 if (typeof module !== 'undefined') module.exports = Progress;

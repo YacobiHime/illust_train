@@ -52,6 +52,8 @@ pub struct ExProgress {
     pub adj: i64,
     /// 前の版で手で完了にした演習
     pub legacy: bool,
+    /// 完了になった日（"YYYY-MM-DD"。前の版で完了にした演習は空）
+    pub done_on: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -208,6 +210,8 @@ pub struct DayRecord {
     pub copy_pick: String,
     /// 演習の id → その日の「課題」のキャンバスから数えた形の数（progress.js）
     pub drill_counts: BTreeMap<String, DrillCount>,
+    /// 演習の id → その日にタイマーでその課題を描いた秒数
+    pub drill_sec: BTreeMap<String, u32>,
 }
 
 impl DayRecord {
@@ -354,6 +358,8 @@ pub struct InkCheck {
     pub date: String,
     /// ファイル名
     pub name: String,
+    /// 課題の絵を保存したあとに自動で測ったときの演習の id（手で開いて測った絵は空）
+    pub ex: String,
     pub items: Vec<InkItem>,
 }
 
@@ -572,6 +578,7 @@ mod tests {
             InkCheck {
                 date: "2026-12-13".into(),
                 name: "楕円.png".into(),
+                ex: String::new(),
                 items: vec![InkItem { kind: "ellipse".into(), m }],
             },
         );
@@ -669,14 +676,20 @@ mod tests {
     fn ex_progress_and_drill_counts_roundtrip() {
         let d = temp_dir("progress");
         let mut s = AppState::default();
-        s.ex_progress.insert("c250-boxes".into(), ExProgress { learned: true, learned_on: "2026-12-20".into(), sec: 600, adj: -3, legacy: false });
-        s.days.entry("2026-12-20".into()).or_default().drill_counts.insert("c250-boxes".into(), DrillCount { base: 2, last: 9 });
+        s.ex_progress.insert("c250-boxes".into(), ExProgress { learned: true, learned_on: "2026-12-20".into(), sec: 600, adj: -3, legacy: false, done_on: "2026-12-21".into() });
+        let day = s.days.entry("2026-12-20".into()).or_default();
+        day.drill_counts.insert("c250-boxes".into(), DrillCount { base: 2, last: 9 });
+        day.drill_sec.insert("c250-boxes".into(), 95);
+        s.ink_checks.insert("C:/x/oekaki_2026-12-20_課題.psd".into(), InkCheck { date: "2026-12-20".into(), name: "a".into(), ex: "l1-ghosted-lines".into(), items: vec![] });
         s.settings.progress_migrated = true;
         save_to(&d, &s).unwrap();
         let back = load_from(&d).unwrap();
         assert!(back.ex_progress["c250-boxes"].learned);
         assert_eq!(back.ex_progress["c250-boxes"].adj, -3);
         assert_eq!(back.days["2026-12-20"].drill_counts["c250-boxes"].last, 9);
+        assert_eq!(back.days["2026-12-20"].drill_sec["c250-boxes"], 95);
+        assert_eq!(back.ex_progress["c250-boxes"].done_on, "2026-12-21");
+        assert_eq!(back.ink_checks["C:/x/oekaki_2026-12-20_課題.psd"].ex, "l1-ghosted-lines");
         assert!(back.settings.progress_migrated);
         // 進み具合が無かった版の記録も読める
         let old: AppState = serde_json::from_str(r#"{"version":1,"completed":["l0-read"],"days":{"2026-12-01":{"heads":1}}}"#).unwrap();

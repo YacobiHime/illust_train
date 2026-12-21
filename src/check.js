@@ -34,10 +34,10 @@ const Check = (() => {
   };
 
   /** 測った結果を、元の画像の画素の単位にして記録の形にする（box は計算に使った画像の座標）。数字が壊れていれば null */
-  function pack(r, box, auto) {
+  function pack(r, box, auto, k = C.k) {
     const main = r.kind === 'ellipse' ? [r.err, r.spread, r.cx, r.cy, r.a, r.b] : [r.wob, r.bow, r.spread, r.x1, r.y1, r.x2, r.y2];
     if (!main.every(Number.isFinite)) return null;
-    const s = 1 / C.k;
+    const s = 1 / k;
     const m = { auto: auto ? 1 : 0, bx: box.x * s, by: box.y * s, bw: box.w * s, bh: box.h * s, cover: r.cover };
     if (r.kind === 'ellipse') {
       Object.assign(m, {
@@ -105,7 +105,8 @@ const Check = (() => {
   function persist() {
     if (!C.path) return;
     if (C.items.length) {
-      S.ink_checks[C.path] = { date: C.date, name: C.name, items: C.items.map((i) => ({ kind: i.kind, m: { ...i.m } })) };
+      const old = S.ink_checks[C.path];
+      S.ink_checks[C.path] = { date: C.date, name: C.name, ex: (old && old.ex) || '', items: C.items.map((i) => ({ kind: i.kind, m: { ...i.m } })) };
     } else {
       delete S.ink_checks[C.path];
     }
@@ -298,6 +299,44 @@ const Check = (() => {
     toast(`${found.length}個を測りました。${res.skipped ? `ほかの線とつながっているなどで、測れなかったかたまりが${res.skipped}個あります（表の楕円は1つずつ囲んでください）` : ''}`);
   }
 
+  /**
+   * 課題の絵を保存したあと：ほかの線と離れている楕円・直線を自動で測って記録する（手で囲んだ結果は残す）。
+   * src = { path（記録のキー）, name, date, ex }、img … 計算に使う画素、k … 元の画像からの縮め具合。
+   * → { found, skipped, now: stats, prev: { line, ellipse }（それぞれ、その形を測った前の絵の stats の値か null） }
+   */
+  function autoRecord(src, img, k) {
+    const res = Ink.autoMeasure(img);
+    const old = S.ink_checks[src.path];
+    const keep = old ? old.items.filter((i) => !(i.m && i.m.auto)) : [];
+    const found = res.items.map((r) => pack(r, r.box, true, k))
+      .filter((it) => it && !keep.some((m) => sameStroke(m, it)));
+    const items = [...keep, ...found.map((i) => ({ kind: i.kind, m: i.m }))];
+    const before = savedList().filter((c) => c.path !== src.path && (c.date || '') <= src.date).map((c) => stats(c.items));
+    const prevOf = (kind) => before.find((st) => st[kind].n) || null;
+    const prev = { line: (prevOf('line') || {}).line || null, ellipse: (prevOf('ellipse') || {}).ellipse || null };
+    if (items.length) S.ink_checks[src.path] = { date: src.date, name: src.name, ex: src.ex || '', items };
+    else delete S.ink_checks[src.path];
+    save();
+    // チェックの画面でこの絵を開いていたら、測り直した結果にする
+    if (C.path === src.path) {
+      C.items = items.map((i) => ({ kind: i.kind, m: { ...i.m }, dots: [] }));
+      C.sel = -1;
+    }
+    if ($('#page-check').classList.contains('active')) renderAll(); else renderTrend();
+    return { found: found.length, skipped: res.skipped, now: stats(items), prev };
+  }
+
+  /** autoRecord の結果を、短い文にする */
+  function autoText(r) {
+    if (!r.found) return '離れている楕円・直線が見つからなかったので、うまさは測れませんでした（表や平面の中の楕円は「チェック」の画面で1つずつ囲むと測れます）。';
+    const cmp = (v, p) => (p && Number.isFinite(p) ? `（前の絵 ${pct(p)}）` : '');
+    const parts = [];
+    const n = r.now, p = r.prev;
+    if (n.line.n) parts.push(`直線${n.line.n}本 ぶれ ${pct(n.line.wob)}${cmp(n.line.wob, p.line && p.line.wob)}`);
+    if (n.ellipse.n) parts.push(`楕円${n.ellipse.n}個 形のずれ ${pct(n.ellipse.err)}${cmp(n.ellipse.err, p.ellipse && p.ellipse.err)}`);
+    return `線のうまさを自動で測りました：${parts.join('、')}。小さいほどよい値です。`;
+  }
+
   function removeItem(i) {
     if (i < 0 || i >= C.items.length) return;
     C.items.splice(i, 1);
@@ -419,7 +458,66 @@ const Check = (() => {
     }).join('') + (list.length > 20 ? `<p class="muted small-note">ほか${list.length - 20}枚</p>` : '');
   }
 
-  /** 月ごとの中央値（小さいほどよい）。チェックの画面と記録の画面の [data-ck-trend] に出す */
+  // ---------- 変化のグラフ ----------
+  const METRICS = [
+    { key: 'wob', kind: 'line', f: 'wob', label: '直線のぶれ', unit: '本' },
+    { key: 'bow', kind: 'line', f: 'bow', label: '直線の曲がり', unit: '本' },
+    { key: 'err', kind: 'ellipse', f: 'err', label: '楕円の形のずれ', unit: '個' },
+    { key: 'es', kind: 'ellipse', f: 'spread', label: '楕円の重ねの幅', unit: '個' },
+  ];
+  /** 絵ごとの値（その絵で測ったものの中央値）。古い順。key は METRICS の key */
+  function series(key, list = savedList()) {
+    const mt = METRICS.find((m) => m.key === key);
+    return list.slice().reverse().map((c) => {
+      const v = c.items.filter((i) => i.kind === mt.kind).map((i) => i.m[mt.f]).filter(Number.isFinite);
+      return v.length ? { date: c.date || '', name: c.name, v: med(v), n: v.length } : null;
+    }).filter(Boolean);
+  }
+  const NICE = [0.5, 1, 2, 3, 5, 8, 10, 15, 20, 30, 50, 100];
+  const niceMax = (v) => NICE.find((n) => n >= v * 1.1) || Math.ceil(v * 1.1);
+  const mdOf = (k) => (/^\d{4}-\d{2}-\d{2}$/.test(k) ? `${Number(k.slice(5, 7))}/${Number(k.slice(8))}` : '');
+  const CHART_MAX = 30;
+
+  /** 1つの値の、絵ごとの変化のグラフ（直近 30 枚）。点＝1枚の絵、線＝直近5枚の中央値の流れ。データが無ければ '' */
+  function chartHtml(key, list) {
+    const mt = METRICS.find((m) => m.key === key);
+    const all = series(key, list);
+    if (!all.length) return '';
+    const pts = all.slice(-CHART_MAX);
+    const W = 320, H = 132, L = 42, R = 12, T = 10, B = 22;
+    const top = niceMax(Math.max(...pts.map((p) => p.v)));
+    const n = pts.length;
+    const x = (i) => (n === 1 ? (L + W - R) / 2 : L + ((W - L - R) * i) / (n - 1));
+    const y = (v) => T + (H - T - B) * (1 - Math.min(v, top) / top);
+    let g = '';
+    for (const v of [0, top / 2, top]) {
+      g += `<line class="wk-grid" x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/>`;
+      g += `<text class="mc-axis" x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${v === 0 ? '0' : pct(v)}</text>`;
+    }
+    if (n >= 3) {
+      const tr = pts.map((_, i) => med(pts.slice(Math.max(0, i - 4), i + 1).map((p) => p.v)));
+      g += `<path class="ckc-trend" d="${tr.map((v, i) => `${i ? 'L' : 'M'}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(' ')}"/>`;
+    }
+    pts.forEach((p, i) => {
+      const tip = `${jpDate(p.date)}　${p.name}\n${mt.label} ${pct(p.v)}（${p.n}${mt.unit}の中央値）`;
+      g += `<g class="ckc-pt"><title>${esc(tip)}</title><circle class="mc-hit" cx="${x(i)}" cy="${y(p.v)}" r="10"/><circle class="ckc-dot" cx="${x(i)}" cy="${y(p.v)}" r="4"/></g>`;
+    });
+    g += `<text class="mc-axis" x="${x(0)}" y="${H - 5}" text-anchor="${n === 1 ? 'middle' : 'start'}">${mdOf(pts[0].date)}</text>`;
+    if (n > 1) g += `<text class="mc-axis" x="${x(n - 1)}" y="${H - 5}" text-anchor="end">${mdOf(pts[n - 1].date)}</text>`;
+    let head = `<span class="muted">${all.length}枚</span>`;
+    if (all.length >= 4) {
+      const k = Math.min(3, Math.floor(all.length / 2));
+      const a = med(all.slice(0, k).map((p) => p.v)), b = med(all.slice(-k).map((p) => p.v));
+      const ch = a > 0 ? (b - a) / a : 0;
+      const word = ch <= -0.05 ? `<span class="ckc-good">${Math.round(-ch * 100)}% 小さく（よく）なっています</span>`
+        : ch >= 0.05 ? `<span class="muted">${Math.round(ch * 100)}% 大きくなっています</span>` : '<span class="muted">ほぼ同じ</span>';
+      head = `<span class="muted">はじめの${k}枚 ${pct(a)} → 最近の${k}枚 ${pct(b)}</span>${word}`;
+    }
+    return `<div class="ckc"><div class="ckc-head"><b>${mt.label}</b>${head}</div>
+      <svg class="ckc-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="${mt.label}の絵ごとの変化">${g}</svg></div>`;
+  }
+
+  /** 絵ごとのグラフ ＋ 月ごとの中央値の表（小さいほどよい）。チェックの画面と記録の画面の [data-ck-trend] に出す */
   function trendHtml() {
     const months = new Map();
     for (const c of Object.values(S.ink_checks || {})) {
@@ -434,7 +532,7 @@ const Check = (() => {
     }
     const rows = [...months].filter(([, m]) => m.err.length || m.wob.length).sort((a, b) => a[0].localeCompare(b[0])).slice(-6);
     if (!rows.length) {
-      return '<p class="muted">まだチェックした絵がありません。「チェック」の画面で、書き出した楕円や直線の課題を測ると、ここに月ごとに並びます。</p>';
+      return '<p class="muted">まだ測った絵がありません。線・楕円の課題（レッスン1）は、課題の時間が終わって絵が保存されると自動で測ります。「チェック」の画面で手で囲んで測ることもできます。</p>';
     }
     const cols = [
       { key: 'err', label: '楕円の形のずれ', unit: '個' },
@@ -450,8 +548,14 @@ const Check = (() => {
       if (!Number.isFinite(v)) return '<td class="muted">—</td>';
       return `<td><span class="ck-tbar"><span style="width:${(v / max[j]) * 100}%"></span></span><b>${pct(v)}</b> <small class="muted">${m[c.key].length}${c.unit}</small></td>`;
     }).join('')}</tr>`).join('');
-    return `<table class="ck-trend-table">${head}${body}</table>
-      <p class="note">その月に測ったものの中央値。どれも小さいほどよい（ペンの太さや描く大きさで変わるので、同じ条件で描いたもの同士で比べてください）。</p>`;
+    const list = savedList();
+    const charts = METRICS.map((m) => chartHtml(m.key, list)).filter(Boolean).join('');
+    return `<div class="ckc-grid">${charts}</div>
+      <p class="note">点は1枚の絵（その絵で測ったものの中央値）、青い線は直近5枚の中央値の流れ。どれも小さいほどよい値です。点にマウスを置くと、日付と値が出ます。ペンの太さや描く大きさで変わるので、同じ条件で描いたもの同士で比べてください。</p>
+      <details class="ckc-month"><summary>月ごとの表</summary>
+        <table class="ck-trend-table">${head}${body}</table>
+        <p class="note">その月に測ったものの中央値。</p>
+      </details>`;
   }
 
   function renderTrend() {
@@ -614,5 +718,5 @@ const Check = (() => {
     });
   }
 
-  return { bind, onShow, renderTrend, LINE_EXERCISES, stats };
+  return { bind, onShow, renderTrend, LINE_EXERCISES, MAX_SIDE, stats, autoRecord, autoText, series, chartHtml };
 })();
