@@ -6,9 +6,10 @@
 //          日ごとに S.days[日].drill_counts[id] = { base, last } を持つ。
 //          base … その演習を始めたとき、キャンバスにもうあった形の数（同じ日に前の演習も描いた場合）
 //          last … 最後に数えた、キャンバス全体の形の数。その日の分 = last − base
-//          数え方は演習ごとに goal.by（strokes.js：blobs かたまり・lines 線・sets 重ね線の組・planes 平面・boxes 箱）。
+//          数え方は演習ごとに goal.by（strokes.js：blobs かたまり・lines 線・sets 重ね線の組・planes 平面・frames 四角形・boxes 箱）。
 //          S.days[日].drill_snap … 最後に数えたときの、キャンバス全体の数（数え方ごと）。
 //          その日はじめて数える演習の base は、ここから取る（前の演習と数え方が違っても引ける）
+//          ウォームアップで描いた分は S.days[日].warm_counts[id]（その日の「ウォームアップ」のキャンバスから数えた数）。足して数える
 //          数え間違いは S.ex_progress[id].adj（±）で直す
 // 完了 … 学んだ ＆（数が goal.count に届いた か 時間が goal.min に届いた）。goal が無い演習は学べば完了。
 //        前の版で手で完了にした演習（legacy）は、そのまま完了。
@@ -31,6 +32,7 @@ const Progress = (() => {
     for (const d of Object.values(S.days || {})) {
       const c = d.drill_counts && d.drill_counts[id];
       if (c) n += Math.max(0, (c.last || 0) - (c.base || 0));
+      n += (d.warm_counts && d.warm_counts[id]) || 0;
     }
     return n;
   }
@@ -107,6 +109,26 @@ const Progress = (() => {
     return Math.max(0, dc[id].last - dc[id].base);
   }
 
+  /** 形で見分けられる数え方。課題を間違えてウォームアップのキャンバスに描いても、課題の分だと分かる */
+  const SHAPES = ['planes', 'frames', 'boxes'];
+  /**
+   * その日の「ウォームアップ」のキャンバスを数えた結果を記録する（数え直しは上書き）。
+   * warmups … その日のウォームアップの演習、mixed … strokes.js の countAll の mixed、
+   * task … その日の課題の演習（ウォームアップのキャンバスに描いた平面や箱は、課題の分に入れる）
+   * → [{ ex, n }]（数える演習ごとの数）
+   */
+  function recordWarm(day, warmups, mixed, task = null) {
+    if (!day.warm_counts) day.warm_counts = {};
+    const byOf = (ex) => ex.goal.by || 'blobs';
+    const list = warmups.filter((ex) => ex && ex.goal && ex.goal.count);
+    if (task && task.goal && task.goal.count && SHAPES.includes(byOf(task)) && !list.some((ex) => byOf(ex) === byOf(task))) list.push(task);
+    return list.map((ex) => {
+      const n = Math.max(0, Math.round(mixed[byOf(ex)] || 0));
+      day.warm_counts[ex.id] = n;
+      return { ex, n };
+    });
+  }
+
   /**
    * 前の版の記録を移す：手で完了にした演習 → legacy、手で数えた箱の数 → adj。
    * （1回だけ。移したら S.settings.progress_migrated を立てる）
@@ -136,12 +158,12 @@ const Progress = (() => {
   function daysOf(S, id) {
     let n = 0;
     for (const d of Object.values(S.days || {})) {
-      if ((d.drill_sec && d.drill_sec[id] > 0) || (d.drill_counts && d.drill_counts[id])) n++;
+      if ((d.drill_sec && d.drill_sec[id] > 0) || (d.drill_counts && d.drill_counts[id]) || (d.warm_counts && d.warm_counts[id] > 0)) n++;
     }
     return n;
   }
 
-  const COUNT_WORD = { lines: '引いた線', sets: '重ね線', planes: '平面', boxes: '箱' };
+  const COUNT_WORD = { lines: '引いた線', sets: '重ね線', planes: '平面', frames: '平面', boxes: '箱' };
   /** 数えるものの名前（「引いた線」など） */
   const countWord = (ex) => COUNT_WORD[ex.goal && ex.goal.by] || '数えた形';
 
@@ -157,7 +179,7 @@ const Progress = (() => {
     return parts.join('・');
   }
 
-  return { rec, countOf, minutesOf, daysOf, goalMet, isDone, ratio, completedIds, addTime, learn, markDone, adjust, recordCount, migrate, countShapes, countWord, label };
+  return { rec, countOf, minutesOf, daysOf, goalMet, isDone, ratio, completedIds, addTime, learn, markDone, adjust, recordCount, recordWarm, migrate, countShapes, countWord, label };
 })();
 
 if (typeof module !== 'undefined') module.exports = Progress;

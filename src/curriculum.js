@@ -27,7 +27,7 @@ const CURRICULUM = [
       { id: 'l1-ghosted-lines', goal: { count: 50, unit: '本', min: 40, by: 'lines' }, name: 'ゴースティング線', desc: '点を2つ打ち、素振りしてから一発で結ぶ。', warmup: true, wdesc: '点を打って線を数本' },
       { id: 'l1-ghosted-planes', goal: { count: 10, unit: '枚', min: 40, by: 'planes' }, name: 'ゴースティング平面', desc: '4点で平面を作り、辺と対角線をゴースティングで引く。', warmup: true, wdesc: '平面を2〜3枚' },
       { id: 'l1-ellipse-tables', goal: { min: 40 }, name: '楕円の表', desc: '枠の中に楕円を隙間なく並べる。2〜3周なぞるように描く。', warmup: true, wdesc: '楕円を1列だけ' },
-      { id: 'l1-ellipses-in-planes', goal: { count: 12, unit: '組', min: 40, by: 'planes' }, name: '平面内の楕円', desc: 'ゴースティング平面の中に、4辺に接する楕円を描く。', warmup: true, wdesc: '平面と楕円を2〜3組' },
+      { id: 'l1-ellipses-in-planes', goal: { count: 12, unit: '組', min: 40, by: 'frames' }, name: '平面内の楕円', desc: 'ゴースティング平面の中に、4辺に接する楕円を描く。', warmup: true, wdesc: '平面と楕円を2〜3組' },
       { id: 'l1-funnels', goal: { count: 8, unit: 'こ', min: 40 }, name: '漏斗', desc: '中心線に沿って、幅が少しずつ変わる楕円を並べる。', warmup: true, wdesc: '漏斗を1つ' },
       { id: 'l1-plotted', goal: { min: 30 }, name: '透視図の箱', desc: '消失点から線を引いて、隠れた辺まで描き込んだ箱を作る。' },
       { id: 'l1-rough', goal: { min: 60 }, name: 'ラフパースの箱', desc: '地平線上の消失点に向けて箱を描き、線を延長してずれを確かめる。', warmup: true, wdesc: '箱を2〜3個' },

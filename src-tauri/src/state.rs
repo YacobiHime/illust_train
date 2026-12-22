@@ -214,6 +214,8 @@ pub struct DayRecord {
     pub drill_sec: BTreeMap<String, u32>,
     /// 数え方（blobs・lines・sets・planes）→ 最後に数えたときの、その日の「課題」のキャンバス全体の数
     pub drill_snap: BTreeMap<String, u32>,
+    /// 演習の id → その日の「ウォームアップ」のキャンバスから数えた形の数（progress.js）
+    pub warm_counts: BTreeMap<String, u32>,
 }
 
 impl DayRecord {
@@ -683,6 +685,7 @@ mod tests {
         day.drill_counts.insert("c250-boxes".into(), DrillCount { base: 2, last: 9 });
         day.drill_sec.insert("c250-boxes".into(), 95);
         day.drill_snap.insert("lines".into(), 42);
+        day.warm_counts.insert("l1-superimposed".into(), 4);
         s.ink_checks.insert("C:/x/oekaki_2026-12-20_課題.psd".into(), InkCheck { date: "2026-12-20".into(), name: "a".into(), ex: "l1-ghosted-lines".into(), items: vec![] });
         s.settings.progress_migrated = true;
         save_to(&d, &s).unwrap();
@@ -692,6 +695,7 @@ mod tests {
         assert_eq!(back.days["2026-12-20"].drill_counts["c250-boxes"].last, 9);
         assert_eq!(back.days["2026-12-20"].drill_sec["c250-boxes"], 95);
         assert_eq!(back.days["2026-12-20"].drill_snap["lines"], 42);
+        assert_eq!(back.days["2026-12-20"].warm_counts["l1-superimposed"], 4);
         assert_eq!(back.ex_progress["c250-boxes"].done_on, "2026-12-21");
         assert_eq!(back.ink_checks["C:/x/oekaki_2026-12-20_課題.psd"].ex, "l1-ghosted-lines");
         assert!(back.settings.progress_migrated);
@@ -699,6 +703,7 @@ mod tests {
         let old: AppState = serde_json::from_str(r#"{"version":1,"completed":["l0-read"],"days":{"2026-12-01":{"heads":1}}}"#).unwrap();
         assert!(old.ex_progress.is_empty());
         assert!(old.days["2026-12-01"].drill_counts.is_empty());
+        assert!(old.days["2026-12-01"].warm_counts.is_empty());
         assert!(!old.settings.progress_migrated);
     }
 

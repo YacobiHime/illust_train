@@ -103,7 +103,7 @@ function dayRecord(key) {
     S.days[key] = {
       checks: { warmup: false, drill: false, free: false, memo: false }, memo: '', warmup_picks: [], sessions: 0,
       gestures: 0, heads: 0, figures: 0, ok: false, draw_sec: 0, rest: false, quiet: false, mood_before: 0, mood_after: 0, next: '',
-      copy_offer: [], copy_rerolls: 0, copy_pick: '', drill_counts: {}, drill_sec: {}, drill_snap: {},
+      copy_offer: [], copy_rerolls: 0, copy_pick: '', drill_counts: {}, drill_sec: {}, drill_snap: {}, warm_counts: {},
     };
   }
   return S.days[key];
@@ -740,9 +740,13 @@ function autoSave(next, onSaved) {
   }).catch(() => {});
 }
 
-// ---------- 課題の絵を数える ----------
-/** 課題の項目なら、保存したあとに数える・測る関数（数える演習でも線・楕円の演習でもなければ null） */
+// ---------- 課題とウォームアップの絵を数える ----------
+/** 課題かウォームアップの項目なら、保存したあとに数える・測る関数（数える演習でも線・楕円の演習でもなければ null） */
 function countAfterSave(p) {
+  if (p && p.kind === 'warmup') {
+    const d = T.dayKey || todayKey;
+    return () => countWarmup(d);
+  }
   if (!p || p.kind !== 'drawabox' || !p.exId) return null;
   const ex = EX[p.exId];
   if (!ex || !((ex.goal && ex.goal.count) || Check.LINE_EXERCISES.includes(ex.id))) return null;
@@ -750,12 +754,12 @@ function countAfterSave(p) {
   return () => countDrill(ex.id, day);
 }
 
-/** その日の「課題」のキャンバス（PSD か、同じ名前で書き出した画像）。いちばん新しいもの */
-async function drillCanvasOf(day) {
+/** その日の part（課題・ウォームアップ）のキャンバス（PSD か、同じ名前で書き出した画像）。いちばん新しいもの */
+async function canvasOf(day, part, items = null) {
   const dir = S.settings.watch_dir;
   if (!Backend.isTauri || !dir) return null;
-  const stem = `oekaki_${day}_課題`;
-  const items = await Backend.scan(dir);
+  const stem = `oekaki_${day}_${PART_LABEL[part]}`;
+  if (!items) items = await Backend.scan(dir);
   const hit = items.filter((i) => Study.baseName(i.rel).replace(/\.[^.]+$/, '') === stem);
   hit.sort((a, b) => b.mtime - a.mtime);
   return hit[0] || null;
@@ -787,9 +791,15 @@ async function countDrill(id, day, manual = false) {
   const counts = !!(ex.goal && ex.goal.count);
   const measures = Check.LINE_EXERCISES.includes(id);
   try {
-    const item = await drillCanvasOf(day);
+    const files = Backend.isTauri && S.settings.watch_dir ? await Backend.scan(S.settings.watch_dir) : [];
+    const item = await canvasOf(day, 'drill', files);
+    // 課題を、ウォームアップのキャンバスに描いていることもある（平面や箱なら見分けられる）
+    const warm = counts ? await countWarmup(day, { task: ex, files, quiet: true }) : [];
+    const stray = (warm.find((w) => w.ex.id === id) || { n: 0 }).n;
+    const strayText = stray ? `「ウォームアップ」のキャンバスの${Progress.countWord(ex)} ${stray}${ex.goal.unit || ''}も、「${ex.name}」の数に足しました。` : '';
     if (!item) {
-      if (manual) toast(S.settings.watch_dir
+      if (stray) toast(strayText);
+      else if (manual) toast(S.settings.watch_dir
         ? `この日の「課題」のキャンバス（oekaki_${day}_課題）が見つかりませんでした。描いた時間で進みます`
         : '作品のフォルダが決まっていないので数えられませんでした（SAI2 を一度開くと決まります）。描いた時間で進みます');
       return;
@@ -802,7 +812,9 @@ async function countDrill(id, day, manual = false) {
       for (const k of Strokes.KINDS) snap[k] = all[k];
       const got = Progress.recordCount(dayRecord(day), id, Strokes.pick(all, by), by, snap);
       progressChanged();
-      const extra = by === 'planes' ? `キャンバス全体のまっすぐな線は ${all.lines}本。` : '';
+      const open = by === 'planes' ? all.openQuads.length : 0;
+      const extra = (by === 'planes' ? `キャンバス全体のまっすぐな線は ${all.lines}本。` : '')
+        + (open ? `対角線が2本そろっていない平面 ${open}枚は、数えていません。` : '') + strayText;
       msgs.push(`課題の絵を数えました：「${ex.name}」の${Progress.countWord(ex)} ${got}${ex.goal.unit || ''}（${jpDate(day)}の分）。${extra}違っていたら、レッスンの画面の ± で直せます。`);
     }
     if (measures) {
@@ -817,6 +829,55 @@ async function countDrill(id, day, manual = false) {
   } catch (e) {
     if (manual) toast('絵を数えられませんでした：' + e);
   }
+}
+
+/**
+ * その日のウォームアップの絵から、引いたウォームアップの演習ごとに数えて、進み具合に入れる。
+ * task … その日の課題（間違えてこのキャンバスに描いた平面や箱を、課題の分に入れる）
+ * files … 作品のフォルダの一覧（読んであれば）、quiet … 知らせない
+ * → [{ ex, n }]（数えなかったら空）
+ */
+async function countWarmup(day, { task = null, files = null, quiet = false } = {}) {
+  try {
+    const picks = (dayRecord(day).warmup_picks || []).map((id) => EX[id]).filter((ex) => ex && ex.goal && ex.goal.count);
+    if (!picks.length && !task) return [];
+    const item = await canvasOf(day, 'warmup', files);
+    if (!item) return [];
+    const all = Strokes.countAll(await loadPixels(item.path), Ink);
+    const got = Progress.recordWarm(dayRecord(day), picks, all.mixed, task);
+    progressChanged();
+    const seen = got.filter((g) => g.n > 0);
+    if (!quiet && seen.length) toast(`ウォームアップの絵を数えました：${seen.map(warmText).join('・')}。レッスンの数に入れました`);
+    return got;
+  } catch (e) {
+    return []; // ウォームアップは、数えられなくても困らないので知らせない
+  }
+}
+const warmText = ({ ex, n }) => `${ex.name} ${n}${ex.goal.unit || ''}`;
+
+/**
+ * まだ数えていないウォームアップの絵（この数え方が無かった版で描いた絵・保存だけして終えた日の絵）を、起動のあとに数える。
+ * 数えた日には warm_counts が入るので、次からは数えない。古い日まではさかのぼらない
+ */
+async function countPastWarmups() {
+  if (!Backend.isTauri || !S.settings.watch_dir || loadFailed) return;
+  const from = Habit.addDaysKey(todayKey, -14);
+  const days = Object.keys(S.days).filter((d) => d >= from && d <= todayKey
+    && (S.days[d].warmup_picks || []).length && !Object.keys(S.days[d].warm_counts || {}).length).sort();
+  if (!days.length) return;
+  const files = await Backend.scan(S.settings.watch_dir);
+  const sum = new Map();
+  for (const d of days) {
+    if (T.running) return; // 描き始めたら、続きは次の起動のときに
+    for (const g of await countWarmup(d, { files, quiet: true })) {
+      const s = sum.get(g.ex.id) || { ex: g.ex, n: 0 };
+      s.n += g.n;
+      sum.set(g.ex.id, s);
+    }
+    await new Promise((r) => setTimeout(r, 50)); // 画面が固まらないように、1枚ずつ間をあける
+  }
+  const seen = [...sum.values()].filter((g) => g.n > 0);
+  if (seen.length) toast(`まだ数えていなかったウォームアップの絵を数えました：${seen.map(warmText).join('・')}`);
 }
 
 /** SAI2 を開いたあと：見つけた場所・作ったキャンバスのフォルダを覚えて、知らせる */
@@ -1024,7 +1085,7 @@ function openLearn(id) {
   learnId = id;
   $('#learn-title').textContent = `学ぶ：${ex.name}（${ex.lesson.title}）`;
   const list = (a) => `<ul>${a.map((t) => `<li>${esc(t)}</li>`).join('')}</ul>`;
-  const goal = ex.goal ? `<p class="learn-goal">完了の目安：${esc([ex.goal.count ? `描いた形 ${ex.goal.count}${ex.goal.unit || ''}` : '', ex.goal.min ? `描いた時間 ${ex.goal.min}分` : ''].filter(Boolean).join(' か '))}（このアプリでの目安。課題の時間に描いた絵と時間から自動で測ります）</p>` : '';
+  const goal = ex.goal ? `<p class="learn-goal">完了の目安：${esc([ex.goal.count ? `描いた形 ${ex.goal.count}${ex.goal.unit || ''}` : '', ex.goal.min ? `描いた時間 ${ex.goal.min}分` : ''].filter(Boolean).join(' か '))}（このアプリでの目安。課題とウォームアップに描いた絵と、課題の時間から自動で測ります）</p>` : '';
   $('#learn-body').innerHTML = `
     <p class="learn-why"><b>なぜやるか</b>　${esc(L.why)}</p>
     ${L.ideas.length ? `<div class="learn-ideas">${L.ideas.map((i) => `<div class="learn-idea"><h3>${esc(i.t)}</h3><p>${esc(i.d)}</p></div>`).join('')}</div>` : ''}
@@ -2541,7 +2602,7 @@ async function init() {
   renderToday();
   if (S.settings.always_on_top) Backend.setAlwaysOnTop(true).catch(() => {});
   // 前回のフォルダの表示許可と監視を始めておく（失敗しても作品画面で再挑戦する）
-  if (S.settings.watch_dir) armWatch(S.settings.watch_dir);
+  if (S.settings.watch_dir) armWatch(S.settings.watch_dir).then(() => setTimeout(() => countPastWarmups().catch(() => {}), 3000));
   Backend.onArtworksChanged(() => {
     if ($('#page-gallery').classList.contains('active')) loadGallery();
     // 描き終えたあとのカードは、保存した絵が出たら並べ直す

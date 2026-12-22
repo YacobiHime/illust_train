@@ -2,8 +2,9 @@
 // 課題の絵から、描いたものを数える。
 //   blobs  … 離れて描かれた形（つながった線のかたまり）の数
 //   lines  … 引いたまっすぐな線の数（交わっていても1本ずつ数える）
-//   sets   … 重ね線の組の数（同じところを何度もなぞった線は1組）
-//   planes … 4つの角がある四角形（平面）の数。対角線があってもなくても1枚
+//   sets   … 重ね線の組の数（同じところを何度もなぞった線の束が1組。1回だけ引いた線は数えない）
+//   planes … 描き上げた平面の数（4つの辺と、2本の対角線がある四角形。対角線がそろっていないものは数えない）
+//   frames … 4つの辺がある四角形の数。対角線があってもなくても1枚（平面内の楕円の枠）
 //   boxes  … 箱の数（角でつながった線のまとまりで、面が2つ以上あるもの）
 // まっすぐな線は、インクの点からハフ変換でいちばん多く点が乗る直線を探し、
 // その上で切れずに続いている部分を1本として取り出す、を繰り返して見つける。
@@ -14,12 +15,21 @@ const Strokes = (() => {
   const COS = new Float64Array(NT), SIN = new Float64Array(NT);
   for (let k = 0; k < NT; k++) { COS[k] = Math.cos(k * Math.PI / NT); SIN[k] = Math.sin(k * Math.PI / NT); }
 
-  /** インクのかたまりを作る。→ { cc, keep（数える対象のかたまり）, sw（線の太さ）, minLen }（長さは cc の格子の画素） */
+  /** インクのかたまりを作る。→ { cc, keep（数える対象のかたまり）, sw（線の太さ）, minLen, inkAt（元の画素がインクか） }（長さは cc の格子の画素） */
   function prepare(img, Ink) {
-    const thr = Ink.threshold(img);
+    let thr = Ink.threshold(img);
     if (thr == null) return null;
-    const cc = Ink.components(img, thr);
     const W = img.width, H = img.height;
+    const lum = (i) => 255 - (255 - 0.299 * img.data[i] - 0.587 * img.data[i + 1] - 0.114 * img.data[i + 2]) * img.data[i + 3] / 255;
+    // 紙が真っ白（デジタルのキャンバス）なら、濃い線と一緒に描いた薄い線も拾えるよう、境目を紙の近くまで上げる
+    let white = 0, seen = 0;
+    for (let i = 0; i < W * H; i += 7) { seen++; if (lum(4 * i) >= 250) white++; }
+    if (white >= 0.85 * seen) thr = Math.max(thr, 225);
+    const inkAt = (x, y) => {
+      x = Math.floor(x); y = Math.floor(y);
+      return x >= 0 && y >= 0 && x < W && y < H && lum(4 * (y * W + x)) <= thr;
+    };
+    const cc = Ink.components(img, thr);
     const minSide = Math.max(12, 0.025 * Math.min(W, H));
     const { w, h, labels } = cc;
     // 紙全体の枠：紙と同じくらい大きく、インクのほとんどが外側のふちにある
@@ -50,7 +60,7 @@ const Strokes = (() => {
       }
     }
     const sw = edge ? Math.max(1, (2 * area) / edge) : 1;
-    return { cc, keep, sw, minLen: minSide / cc.f };
+    return { cc, keep, sw, minLen: minSide / cc.f, inkAt };
   }
 
   /** かたまりの点（格子の座標） */
@@ -233,9 +243,10 @@ const Strokes = (() => {
    * 線の端どうしが出会うところ（角）と、4本の線が角で順に出会って囲む四角形の候補を探す。
    * 四角形は凸で、ねじれていないものだけ。
    * frac … 線の端から、線の長さのどれだけまでを角とみるか
+   * covered … (p, q) → 2点の間に、続いた線があるか（弓なりの対角線は、まっすぐな線としては見つからないことがある）
    * → { meets（端 = 線 × 2 + (0|1) → その端で出会う相手の端と、出会う点）, cands: [{ ps（4つの角）, ids（4本の線）, diag（対角線もある） }] }
    */
-  function cornerCands(segs, sw, frac = 0.25) {
+  function cornerCands(segs, sw, frac = 0.25, covered = null) {
     const m = segs.length;
     const endTol = (s) => Math.max(3 * sw, frac * s.len);
     const endPt = (i, e) => (e ? { x: segs[i].x1, y: segs[i].y1 } : { x: segs[i].x0, y: segs[i].y0 });
@@ -300,7 +311,8 @@ const Strokes = (() => {
             const ps = [m1, m2, m3, m4].map((t) => ({ x: t.x, y: t.y }));
             if (!convex(ps)) continue;
             seen.add(key);
-            const diag = hasDiag(ps[0], ps[2], ids) && hasDiag(ps[1], ps[3], ids);
+            const drawn = (p, q) => hasDiag(p, q, ids) || !!(covered && covered(p, q));
+            const diag = drawn(ps[0], ps[2]) && drawn(ps[1], ps[3]);
             cands.push({ ps, diag, ids });
           }
         }
@@ -315,8 +327,9 @@ const Strokes = (() => {
    * 対角線まで引いてある四角形を先に取り、もう使った辺を2本以上使う四角形は数えない
    */
   function quads(segs, sw) {
-    return quadsFrom(cornerCands(segs, sw).cands);
+    return quadsFrom(cornerCands(segs, sw).cands).map((q) => q.ps);
   }
+  /** 候補から、重ならない四角形を選ぶ → 候補の一部（{ ps, ids, diag }） */
   function quadsFrom(cands) {
     cands = cands.slice();
     cands.sort((p, q) => q.diag - p.diag);
@@ -324,7 +337,7 @@ const Strokes = (() => {
     for (const q of cands) {
       if (q.ids.filter((i) => usedSeg.has(i)).length >= 2) continue;
       for (const i of q.ids) usedSeg.add(i);
-      found.push(q.ps);
+      found.push(q);
     }
     return found;
   }
@@ -357,17 +370,87 @@ const Strokes = (() => {
       .map((g) => ({ ...g, n: Math.max(1, Math.round(g.ids.length / 11)) }));
   }
 
+  const quantile = (a, q) => (a.length ? a.slice().sort((x, y) => x - y)[Math.floor((a.length - 1) * q)] : 0);
+
+  /** 線を横に切ったときのインク。線に沿って少しずつずらして調べる → [切り口ごとの、インクの続きの長さ（画像の画素）] */
+  function sections(s, f, inkAt) {
+    const len = s.len * f, dx = (s.x1 - s.x0) / s.len, dy = (s.y1 - s.y0) / s.len;
+    const w = Math.max(10, 0.06 * len), out = [];
+    for (let q = 0.05; q <= 0.951; q += 0.02) {
+      const cx = s.x0 * f + dx * len * q, cy = s.y0 * f + dy * len * q, runs = [];
+      let r = 0;
+      for (let o = -w; o <= w; o += 0.5) {
+        if (inkAt(cx - dy * o, cy + dx * o)) r += 0.5;
+        else if (r) { runs.push(r); r = 0; }
+      }
+      if (r) runs.push(r);
+      out.push(runs);
+    }
+    return out;
+  }
+
+  /** a が、b の線の上（幅 frac × b の長さ まで）にのっているか */
+  function onSeg(a, b, frac = 0.06, min = 0) {
+    if (angDiff(angleOf(a), angleOf(b)) > 12 * Math.PI / 180) return false;
+    const dx = (b.x1 - b.x0) / b.len, dy = (b.y1 - b.y0) / b.len, tol = Math.max(min, frac * b.len);
+    return [[a.x0, a.y0], [a.x1, a.y1]].every(([x, y]) => {
+      const t = (x - b.x0) * dx + (y - b.y0) * dy;
+      return Math.abs((x - b.x0) * -dy + (y - b.y0) * dx) <= tol && t >= -0.15 * b.len && t <= 1.15 * b.len;
+    });
+  }
+
+  /**
+   * 重ね線の束を選ぶ。wide … 幅を広めにとって取り出した線（1本だけの線も、束も入っている）
+   * 束は、横に切ったときのインクの厚みが、どこでもペン1本よりずっと太い。
+   * 近くに並べて引いただけの線は、1つ1つの続きがペン1本分しかないので除く。
+   */
+  function bundles(wide, f, inkAt, side) {
+    const cut = wide.map((s) => sections(s, f, inkAt));
+    // ペンの太さ：細い方の続きの長さ。かすれた線で細く、束しか無い絵で太く見積もらないよう、範囲を決める
+    const thin = quantile(cut.flat(2), 0.2), cap = 0.0016 * side;
+    const pen = Math.min(cap, Math.max(0.00125 * side, thin));
+    // どの線も太くて、1本も分かれて見えないなら、太いペンで1回ずつ引いた線。束なら、どこかで線が分かれて見える
+    const splits = cut.some((c) => c.filter((r) => r.length > 1).length >= 0.1 * c.length);
+    if (thin > cap && !splits && quantile(cut.flat(2), 0.9) < 2 * thin) return [];
+    const found = wide.filter((_, i) => {
+      const sum = cut[i].map((r) => r.reduce((x, y) => x + y, 0));
+      const top = cut[i].map((r) => Math.max(0, ...r));
+      return quantile(sum, 0.25) >= 2 * pen && quantile(sum, 0.5) >= 2.5 * pen && quantile(top, 0.6) >= 2.1 * pen;
+    }).sort((a, b) => b.len - a.len);
+    // 広がった束の端が別に取り出されたものは、もとの束に含める
+    return found.filter((s, i) => !found.slice(0, i).some((b) => onSeg(s, b, 0.1)));
+  }
+
+  /** 点が、四角形の中（少し外まで）にあるか */
+  function inQuad(ps, x, y, grow = 0.08) {
+    const cx = (ps[0].x + ps[1].x + ps[2].x + ps[3].x) / 4, cy = (ps[0].y + ps[1].y + ps[2].y + ps[3].y) / 4;
+    const g = ps.map((p) => ({ x: cx + (p.x - cx) * (1 + 2 * grow), y: cy + (p.y - cy) * (1 + 2 * grow) }));
+    let sign = 0;
+    for (let i = 0; i < 4; i++) {
+      const p = g[i], q = g[(i + 1) % 4];
+      const c = Math.sign((q.x - p.x) * (y - p.y) - (q.y - p.y) * (x - p.x));
+      if (c && sign && c !== sign) return false;
+      if (c) sign = c;
+    }
+    return true;
+  }
+
   /**
    * 絵の中のものを、全部の数え方で数える。img … { width, height, data }（RGBA）
-   * → { blobs, lines, sets, planes, boxes（数）, segs（引いた線）, setSegs（重ね線の組）, quads（見つかった四角形）,
-   *     boxGroups（箱ごとの線）, blobBoxes（離れた形の囲み） }（座標は元の画像の画素）
+   * → { blobs, lines, sets, planes, frames, boxes（数）, segs（引いた線）, setSegs（重ね線の組）, quads（描き上げた平面）,
+   *     openQuads（対角線がそろっていない四角形）, boxGroups（箱ごとの線）, blobBoxes（離れた形の囲み）,
+   *     mixed（いくつかの演習を同じキャンバスに描いたときの、演習ごとの数。ほかの演習の線は入れない） }（座標は元の画像の画素）
    */
   function countAll(img, Ink) {
     const pr = prepare(img, Ink);
-    if (!pr) return { blobs: 0, lines: 0, sets: 0, planes: 0, boxes: 0, segs: [], setSegs: [], quads: [], boxGroups: [], blobBoxes: [] };
-    const { cc, keep, sw, minLen } = pr;
-    let lines = 0, sets = 0;
-    const all = [], short = [], setSegs = [], blobBoxes = [];
+    if (!pr) {
+      return { blobs: 0, lines: 0, sets: 0, planes: 0, frames: 0, boxes: 0, cornerLines: 0, segs: [], setSegs: [], quads: [], openQuads: [], boxGroups: [], blobBoxes: [],
+        mixed: { blobs: 0, lines: 0, sets: 0, planes: 0, frames: 0, boxes: 0 } };
+    }
+    const { cc, keep, sw, minLen, inkAt } = pr;
+    const f = cc.f;
+    let lines = 0, curves = 0;
+    const all = [], short = [], wide = [], blobBoxes = [];
     const segLen = 2 * minLen; // 引いた線として数える長さ（端の点・交わりの残りを数えないよう、形より長め）
     for (const c of keep) {
       const { xs, ys } = compPts(cc, c);
@@ -375,38 +458,61 @@ const Strokes = (() => {
       const L = segments(xs, ys, sw, segLen, false);
       lines += Math.max(1, L.segs.length);
       all.push(...L.segs);
-      const St = segments(xs, ys, sw, segLen, true);
-      sets += Math.max(1, St.segs.length);
-      setSegs.push(...St.segs);
+      if (L.explained < 0.5) curves++;
+      wide.push(...segments(xs, ys, sw, segLen, true).segs);
       // 箱の奥へ向かう短い辺も取れるよう、短い線まで取り出す
       short.push(...segments(xs, ys, sw, minLen, false).segs);
       blobBoxes.push(c.box);
     }
-    const corners = cornerCands(all, sw);
-    const qs = quadsFrom(corners.cands);
+    const setSegs = bundles(wide, f, inkAt, Math.max(img.width, img.height));
+    // 2点の間に、続いた線があるか（弓なりでもよいよう、少し幅をとる）
+    const covered = (p, q) => {
+      const len = Math.hypot(q.x - p.x, q.y - p.y), dx = (q.x - p.x) / len, dy = (q.y - p.y) / len, w = 0.05 * len * f;
+      let hit = 0, n = 0;
+      for (let t = 0.1; t <= 0.901; t += 0.02) {
+        const x = (p.x + dx * len * t) * f, y = (p.y + dy * len * t) * f;
+        n++;
+        for (let o = -w; o <= w; o += 1) if (inkAt(x - dy * o, y + dx * o)) { hit++; break; }
+      }
+      return hit >= 0.85 * n;
+    };
+    // 重ね線の束の線どうしで、たまたまできた四角形は見ない
+    const single = all.filter((s) => !setSegs.some((b) => onSeg(s, b, 0.08)));
+    const corners = cornerCands(single, sw, 0.25, covered);
+    const found = quadsFrom(corners.cands);
+    const qs = found.filter((q) => q.diag), open = found.filter((q) => !q.diag);
     // 両端が角になっている線（平面の辺や対角線。ぽつんと引いた線は入らない）
-    const cornerLines = all.filter((_, i) => corners.meets[2 * i].length && corners.meets[2 * i + 1].length).length;
+    const cornerLines = single.filter((_, i) => corners.meets[2 * i].length && corners.meets[2 * i + 1].length).length;
     const bx = boxes(short, sw);
-    const f = cc.f;
+    const boxN = bx.reduce((t, g) => t + g.n, 0);
+    // 平面：描き上げた四角形の数か、両端が角になっている線の数 ÷ 6（辺4本＋対角線2本）の多い方。
+    // たくさん重なった平面は角がまぎれて四角形として見つけにくいが、線の数は崩れにくい。
+    // 対角線がそろっていない四角形の辺は、この見積もりから引く
+    const planes = Math.max(qs.length, Math.floor((cornerLines - 4 * open.length) / 6));
+    const frames = Math.max(found.length, Math.floor(cornerLines / 6));
+    // ほかの演習の線（平面の中の線・箱の線）を除いた、1回だけ引いた線
+    const boxSegs = bx.flatMap((g) => g.ids.map((i) => short[i]));
+    const loose = single.filter((s) => !found.some((q) => inQuad(q.ps, s.x0, s.y0) && inQuad(q.ps, s.x1, s.y1))
+      && !boxSegs.some((b) => onSeg(b, s, 0.03, 3 * sw)));
     const big = (p) => ({ x: p.x * f, y: p.y * f });
     const bigSeg = (s) => ({ x0: s.x0 * f, y0: s.y0 * f, x1: s.x1 * f, y1: s.y1 * f, len: s.len * f });
     return {
-      // 平面：見つかった四角形の数か、両端が角になっている線の数 ÷ 6（辺4本＋対角線2本）の多い方。
-      // たくさん重なった平面は角がまぎれて四角形として見つけにくいが、線の数は崩れにくい
       // 箱：角でつながった箱の数か、離れた形の数の多い方（線が角で出会わない描き方でも、離れていれば数える）
-      blobs: keep.length, lines, sets, planes: Math.max(qs.length, Math.floor(cornerLines / 6)), cornerLines,
-      boxes: Math.max(bx.reduce((t, g) => t + g.n, 0), keep.length),
+      blobs: keep.length, lines, sets: setSegs.length, planes, frames, cornerLines,
+      boxes: Math.max(boxN, keep.length),
       segs: all.map(bigSeg),
       setSegs: setSegs.map(bigSeg),
-      quads: qs.map((q) => q.map(big)),
+      quads: qs.map((q) => q.ps.map(big)),
+      openQuads: open.map((q) => q.ps.map(big)),
       boxGroups: bx.map((g) => g.ids.map((i) => bigSeg(short[i]))),
       blobBoxes,
+      mixed: { blobs: curves, lines: loose.length, sets: setSegs.length, planes, frames, boxes: boxN },
     };
   }
 
   /** 数え方の名前 → 結果の数 */
   const pick = (all, by) => all[by] != null ? all[by] : all.blobs;
-  const KINDS = ['blobs', 'lines', 'sets', 'planes', 'boxes'];
+  const KINDS = ['blobs', 'lines', 'sets', 'planes', 'frames', 'boxes'];
 
   return { prepare, segments, merge, cornerCands, quads, boxes, countAll, pick, KINDS };
 })();

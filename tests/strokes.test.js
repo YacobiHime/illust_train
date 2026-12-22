@@ -117,7 +117,7 @@ test('重ね線：何度もなぞった線は1組。交わる組も分ける', (
   assert.strictEqual(c.sets, groups.length);
 });
 
-test('ゴースティング平面：辺と対角線で1枚。重なった平面も、対角線のない平面も数える', () => {
+test('ゴースティング平面：辺と対角線で1枚。重なった平面も分ける。対角線のない平面は数えない', () => {
   const img = paper(1600, 1200);
   const planes = [
     [[150, 150], [550, 120], [600, 420], [180, 450]],
@@ -136,11 +136,13 @@ test('ゴースティング平面：辺と対角線で1枚。重なった平面�
     if (i !== 4) { ext(q[0], q[2]); ext(q[1], q[3]); }
   });
   const c = Strokes.countAll(img, Ink);
-  assert.strictEqual(c.planes, planes.length);
+  assert.strictEqual(c.planes, planes.length - 1, '対角線のない1枚は入らない');
+  assert.strictEqual(c.openQuads.length, 1);
+  assert.strictEqual(c.frames, planes.length, '枠の四角形としては全部');
   assert.strictEqual(c.lines, 4 * 6 + 4, '辺と対角線');
 });
 
-test('平面の中の楕円があっても、平面の数は変わらない。白い紙は 0', () => {
+test('平面の中の楕円があっても、枠の数は変わらない。白い紙は 0', () => {
   const img = paper(1600, 1200);
   const planes = [[[200, 200], [700, 180], [720, 600], [220, 620]], [[900, 300], [1400, 350], [1350, 800], [950, 750]]];
   for (const q of planes) {
@@ -148,7 +150,7 @@ test('平面の中の楕円があっても、平面の数は変わらない。�
     const cx = q.reduce((s, p) => s + p[0], 0) / 4, cy = q.reduce((s, p) => s + p[1], 0) / 4;
     ellipse(img, cx, cy, 230, 190, 5);
   }
-  assert.strictEqual(Strokes.countAll(img, Ink).planes, 2);
+  assert.strictEqual(Strokes.countAll(img, Ink).frames, 2);
   const blank = Strokes.countAll(paper(400, 300), Ink);
   assert.deepStrictEqual([blank.blobs, blank.lines, blank.sets, blank.planes], [0, 0, 0, 0]);
 });
@@ -188,4 +190,62 @@ test('平面：同じキャンバスにぽつんと引いた線があっても�
   const c = Strokes.countAll(img, Ink);
   assert.strictEqual(c.lines, 14 + 12);
   assert.strictEqual(c.planes, 2);
+});
+
+/** 重ね線：始点はそろえ、終点は spread（長さに対する割合）だけばらける */
+function bundle(img, x0, y0, x1, y1, r, spread, pen = 1.4) {
+  const L = Math.hypot(x1 - x0, y1 - y0);
+  for (let p = 0; p < 8; p++) {
+    const j = (k) => (r() - 0.5) * 2 * k * L;
+    line(img, x0 + j(0.006), y0 + j(0.006), x1 + j(spread), y1 + j(spread), pen, (r() - 0.5) * 0.02 * L, 0.6, p);
+  }
+}
+
+test('重ね線：束だけを数える。きれいに重なった束も、終わりが広がった束も1組。1回だけの線は数えない', () => {
+  const r = rng(11);
+  const img = paper(1600, 1131);
+  bundle(img, 80, 120, 600, 80, r, 0.04);
+  bundle(img, 80, 260, 620, 250, r, 0.008); // きれいに重なった束
+  bundle(img, 100, 400, 640, 720, r, 0.05); // 下の束と交わる
+  bundle(img, 60, 700, 510, 360, r, 0.01);
+  for (let k = 0; k < 5; k++) line(img, 900, 100 + k * 90, 1400, 130 + k * 80, 1.4, 4, 0.6, k);
+  line(img, 900, 700, 1400, 700, 1.4); line(img, 900, 716, 1400, 716, 1.4); // すぐ近くに並べた2本
+  const c = Strokes.countAll(img, Ink);
+  assert.strictEqual(c.sets, 4);
+  assert.strictEqual(c.mixed.sets, 4);
+  assert.strictEqual(c.mixed.lines, 7, '束の線は、1回だけの線に入らない');
+});
+
+test('重ね線：太いペンで1回ずつ引いた線は、束と間違えない', () => {
+  const img = paper(1600, 1131);
+  for (let k = 0; k < 6; k++) line(img, 100, 120 + k * 150, 900, 160 + k * 140, 5, 6, 0.8, k);
+  const c = Strokes.countAll(img, Ink);
+  assert.strictEqual(c.sets, 0);
+  assert.strictEqual(c.mixed.lines, 6);
+});
+
+test('同じキャンバスに混ぜて描いても、重ね線・線・平面に分ける。弓なりの対角線でもよい', () => {
+  const r = rng(5);
+  const img = paper(1600, 1131);
+  bundle(img, 60, 80, 480, 40, r, 0.03);
+  bundle(img, 80, 180, 430, 400, r, 0.03);
+  line(img, 80, 520, 420, 560, 1.4); line(img, 80, 620, 420, 600, 1.4); line(img, 80, 700, 420, 760, 1.4);
+  const plane = (q, d1, d2) => {
+    for (let k = 0; k < 4; k++) line(img, ...q[k], ...q[(k + 1) % 4], 1.4);
+    if (d1 != null) line(img, ...q[0], ...q[2], 1.4, d1);
+    if (d2 != null) line(img, ...q[1], ...q[3], 1.4, d2);
+  };
+  plane([[700, 80], [1100, 60], [1130, 380], [720, 400]], 20, -18); // 対角線が弓なり
+  plane([[1200, 500], [1520, 520], [1500, 860], [1180, 840]], 2, 3);
+  plane([[640, 600], [1040, 580], [1060, 960], [620, 980]], 4, null); // 対角線が1本だけ
+  const c = Strokes.countAll(img, Ink);
+  assert.deepStrictEqual([c.mixed.sets, c.mixed.lines, c.mixed.planes, c.mixed.frames, c.openQuads.length], [2, 3, 2, 3, 1]);
+});
+
+test('濃い線と一緒に描いた薄い線も数える（白いキャンバス）', () => {
+  const img = paper(1600, 1131);
+  for (let k = 0; k < 4; k++) line(img, 100, 100 + k * 120, 700, 130 + k * 110, 1.4);
+  for (let i = 0; i < img.data.length; i += 4) if (img.data[i] < 255) img.data[i] = img.data[i + 1] = img.data[i + 2] = 200; // ここまでは薄い
+  for (let k = 0; k < 3; k++) line(img, 900, 100 + k * 120, 1500, 130 + k * 110, 2.4);
+  assert.strictEqual(Strokes.countAll(img, Ink).lines, 7);
 });

@@ -142,3 +142,21 @@ test('やった日の数と、進み具合の文', () => {
   assert.strictEqual(Progress.countWord(EX['c250-boxes']), '箱');
   assert.strictEqual(Progress.countWord(EX['l1-funnels']), '数えた形');
 });
+
+test('ウォームアップの絵も、引いた演習の数に入る。数え直しは上書き。課題の平面を描いていたら課題の分に入る', () => {
+  const by = Object.fromEntries(ALL.map((e) => [e.id, e]));
+  const sets = by['l1-superimposed'], lines = by['l1-ghosted-lines'], planes = by['l1-ghosted-planes'], table = by['l1-ellipse-tables'];
+  const S = { days: { a: {}, b: { drill_counts: { 'l1-ghosted-planes': { base: 0, last: 3 } } } }, ex_progress: {} };
+  Progress.recordWarm(S.days.a, [sets, lines], { sets: 5, lines: 2, planes: 1 });
+  assert.deepStrictEqual(S.days.a.warm_counts, { 'l1-superimposed': 5, 'l1-ghosted-lines': 2 }, '課題を渡さなければ平面は入れない');
+  Progress.recordWarm(S.days.b, [sets, lines], { sets: 9, lines: 0, planes: 0 });
+  Progress.recordWarm(S.days.b, [sets, lines], { sets: 4, lines: 0, planes: 1 }, planes);
+  assert.strictEqual(Progress.countOf(S, sets.id), 9, '5 + 4（上書き）');
+  assert.strictEqual(Progress.countOf(S, planes.id), 4, '課題のキャンバスの3 + ウォームアップのキャンバスの1');
+  assert.strictEqual(Progress.daysOf(S, sets.id), 2);
+  assert.strictEqual(Progress.daysOf(S, lines.id), 1, '0本の日は、やった日に数えない');
+  // 数えない演習だけの日・線の課題（ウォームアップの線と見分けられない）は入れない
+  const day = {};
+  assert.deepStrictEqual(Progress.recordWarm(day, [table], { lines: 8 }, lines), []);
+  assert.deepStrictEqual(day.warm_counts, {});
+});

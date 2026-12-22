@@ -38,6 +38,7 @@ const Calendar = (() => {
     if (d) {
       for (const [id, sec] of Object.entries(d.drill_sec || {})) exOf(id).sec += sec || 0;
       for (const [id, c] of Object.entries(d.drill_counts || {})) exOf(id).count = Math.max(0, (c.last || 0) - (c.base || 0));
+      for (const [id, n] of Object.entries(d.warm_counts || {})) if (n > 0) exOf(id).count = (exOf(id).count || 0) + n;
     }
     const learned = [], done = [];
     for (const [id, r] of Object.entries(S.ex_progress || {})) {
@@ -138,7 +139,7 @@ const Calendar = (() => {
       if (e.count != null) parts.push(`数えた形 ${e.count}${(names[id] && names[id].unit) || ''}`);
       return parts.length ? `<li><b>${esc(nm(id))}</b>　${esc(parts.join('・'))}</li>` : '';
     }).filter(Boolean);
-    if (exRows.length) rows.push(['課題', `<ul class="cal-list">${exRows.join('')}</ul>`, true]);
+    if (exRows.length) rows.push(['演習', `<ul class="cal-list">${exRows.join('')}</ul>`, true]);
     if (i.done.length) rows.push(['完了した演習', i.done.map((id) => `<span class="pill ok">${esc(nm(id))}</span>`).join(' '), true]);
     if (i.learned.length) rows.push(['学んだ要点', i.learned.map((id) => `<span class="pill">${esc(nm(id))}</span>`).join(' '), true]);
     if (i.ink.length) rows.push(['線のうまさ', `<ul class="cal-list">${i.ink.map((c) => `<li>${esc(inkText(c))}</li>`).join('')}</ul>`, true]);

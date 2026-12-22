@@ -282,11 +282,17 @@ const Check = (() => {
   const SHOW_LABEL = { lines: '引いた線', sets: '重ね線の組', planes: '平面', boxes: '箱', blobs: '離れた形' };
   const SHOW_UNIT = { lines: '本', sets: '組', planes: '枚', boxes: 'こ', blobs: 'こ' };
 
-  /** この絵を数えるときの数え方：記録に付いた演習か、その日の課題で数えた演習のもの（無ければ ''） */
+  /** この絵を数えるときの数え方：記録に付いた演習か、その日の課題・ウォームアップで数えた演習のもの（無ければ ''） */
   function countKindOf(path, date, saved) {
-    const byOf = (id) => (EX[id] && EX[id].goal && EX[id].goal.by) || '';
+    // 四角形（frames）は、平面の表示に対角線のそろっていないものも出るので、そちらで見る
+    const byOf = (id) => ((EX[id] && EX[id].goal && EX[id].goal.by) || '').replace('frames', 'planes');
     if (saved && saved.ex) return byOf(saved.ex);
-    if (Study.kindFromName(path) !== 'drill') return '';
+    const kind = Study.kindFromName(path);
+    if (kind === 'warmup') {
+      const bys = ((S.days[date] && S.days[date].warmup_picks) || []).map(byOf).filter(Boolean);
+      return bys.includes('sets') ? 'sets' : bys[0] || '';
+    }
+    if (kind !== 'drill') return '';
     const dc = (S.days[date] && S.days[date].drill_counts) || {};
     const ids = Object.keys(dc).filter(byOf);
     return ids.length ? byOf(ids[ids.length - 1]) : '';
@@ -327,10 +333,11 @@ const Check = (() => {
       const segs = C.show === 'lines' ? r.segs : r.setSegs;
       html = segs.map((s, i) => segLine(s, i) + label(...mid(s, i), i + 1, i)).join('');
     } else if (C.show === 'planes') {
+      const pts = (q) => q.map((p) => `${P(p.x)},${P(p.y)}`).join(' ');
       html = r.quads.map((q, i) => {
         const cx = q.reduce((t, p) => t + p.x, 0) / 4, cy = q.reduce((t, p) => t + p.y, 0) / 4;
-        return `<polygon class="ck-cnt-area" points="${q.map((p) => `${P(p.x)},${P(p.y)}`).join(' ')}" style="stroke:${col(i)};fill:${col(i)}"/>` + label(cx, cy, i + 1, i);
-      }).join('');
+        return `<polygon class="ck-cnt-area" points="${pts(q)}" style="stroke:${col(i)};fill:${col(i)}"/>` + label(cx, cy, i + 1, i);
+      }).join('') + r.openQuads.map((q) => `<polygon class="ck-cnt-open" points="${pts(q)}"/>`).join('');
     } else if (C.show === 'boxes') {
       let no = 0;
       html = r.boxGroups.map((g, i) => {
@@ -357,16 +364,19 @@ const Check = (() => {
     const parts = ['lines', 'sets', 'planes', 'boxes', 'blobs'].map((key) =>
       `<span class="${key === C.show ? 'on' : ''}">${SHOW_LABEL[key]} <b>${r[key]}</b>${SHOW_UNIT[key]}</span>`).join('');
     let note = '';
-    if (C.show === 'planes' && r.planes > r.quads.length) {
-      note = `四角形として見つけたのは ${r.quads.length}枚です。重なって角が見分けにくいので、数は「両端が角になっている線 ${r.cornerLines}本 ÷ 6」で見積もりました。`;
+    const open = r.openQuads.length ? `点線の四角形 ${r.openQuads.length}枚は、対角線が2本そろっていないので、平面の数に入れていません（「平面内の楕円」では、枠として数えます）。` : '';
+    if (C.show === 'planes' && r.planes <= r.quads.length) {
+      note = open;
+    } else if (C.show === 'planes') {
+      note = `四角形として見つけたのは ${r.quads.length}枚です。重なって角が見分けにくいので、数は「両端が角になっている線 ${r.cornerLines}本 ÷ 6」で見積もりました。${open}`;
     } else if (C.show === 'boxes') {
       const inGroups = r.boxGroups.reduce((t, g) => t + Math.max(1, Math.round(g.length / 11)), 0);
       note = inGroups < r.boxes ? `線が角でつながった箱は ${inGroups}こ。離れた形が ${r.blobs}こあるので、そちらを数にしました。` : '色ごとに、角でつながった線のまとまりです。角どうしが触れた箱は、まとめて「1〜3」のように番号を付けます。';
     } else if (C.show === 'sets') {
-      note = '何度もなぞった線は、1組として1本で表します。';
+      note = '何度もなぞった線の束を、1組として1本で表します。1回だけ引いた線は、重ね線に数えません。';
     }
     el.innerHTML = `<div class="ck-count-head">この絵で数えたもの</div><div class="ck-count-vals">${parts}</div>${note ? `<p class="muted">${note}</p>` : ''}
-      <p class="muted">課題の進み具合は、この数から同じ日の前の演習の分を引いて数えます。違っていたら、レッスンの画面の ± で直せます。</p>`;
+      <p class="muted">課題の進み具合は、この数から同じ日の前の演習の分を引いて数えます。ウォームアップの絵は、演習ごとに分けて数えます（平面や箱の線は、引いた線に入れません）。違っていたら、レッスンの画面の ± で直せます。</p>`;
   }
 
   async function autoFind() {

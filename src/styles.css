@@ -794,6 +794,7 @@ body.in-session .now-body.no-fig { grid-template-columns: 1fr; }
 /* チェック：数えたものを重ねる */
 .ck-cnt-line { stroke-width: 3; vector-effect: non-scaling-stroke; opacity: 0.85; }
 .ck-cnt-area { stroke-width: 2.5; fill-opacity: 0.12; vector-effect: non-scaling-stroke; }
+.ck-cnt-open { fill: none; stroke: #777; stroke-width: 2.5; stroke-dasharray: 7 5; vector-effect: non-scaling-stroke; }
 .ck-cnt-box { fill: none; stroke-width: 2; stroke-dasharray: 6 4; vector-effect: non-scaling-stroke; }
 .ck-cnt-num { font-weight: 700; paint-order: stroke; stroke: #fff; text-anchor: middle; dominant-baseline: middle; }
 .ck-count { margin: 8px 0; font-size: 13px; }
