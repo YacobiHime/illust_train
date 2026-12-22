@@ -4,36 +4,52 @@ const Figure = require('../src/figure.js');
 
 const seq = (...xs) => { let i = 0; return () => xs[i++ % xs.length]; };
 
-test('ポーズは id が重ならず、使うボーン名は VRM の名前になる', () => {
-  const ids = Figure.POSES.map((p) => p.id);
-  assert.strictEqual(new Set(ids).size, ids.length);
-  const VRM = new Set(['hips', 'spine', 'chest', 'upperChest', 'neck', 'head',
-    ...['Shoulder', 'UpperArm', 'LowerArm', 'Hand', 'UpperLeg', 'LowerLeg', 'Foot', 'Toes'].flatMap((b) => ['left' + b, 'right' + b])]);
+test('ポーズを解くと、VRM のボーン名と、範囲の中の角度になる', () => {
   for (const p of Figure.POSES) {
-    assert.ok(p.label && p.tip, p.id);
     const r = Figure.boneRotations(p);
+    assert.ok(Object.keys(r).length > 10, p.id);
     for (const [name, v] of Object.entries(r)) {
-      assert.ok(VRM.has(name), `${p.id}: ${name}`);
+      assert.ok(Figure.BONE_NAMES.includes(name), `${p.id}: ${name}`);
       assert.strictEqual(v.length, 3);
       assert.ok(v.every((x) => Number.isFinite(x) && Math.abs(x) <= 180), `${p.id}: ${name}`);
     }
   }
 });
 
-test('右側を書かないところは左を反転して使う', () => {
-  const r = Figure.boneRotations(Figure.POSE.stand);
-  assert.deepStrictEqual(r.leftUpperArm, [0, 0, -72]);
-  assert.deepStrictEqual(r.rightUpperArm, [0, -0, 72]);
-  assert.deepStrictEqual(r.rightLowerArm, [0, 8, -0]);
-  // R を書いたポーズはそちらを使う
-  const w = Figure.boneRotations(Figure.POSE.walk);
-  assert.deepStrictEqual(w.rightUpperLeg, [16, 0, 0]);
+test('片側だけ書いたポーズは左右対称になる', () => {
+  const r = Figure.boneRotations(Figure.POSE.attention);
+  for (const n of ['UpperArm', 'LowerArm', 'UpperLeg', 'LowerLeg', 'Foot']) {
+    Figure.mirror(r['left' + n] || [0, 0, 0]).forEach((v, i) => assert.ok(Math.abs(v - (r['right' + n] || [0, 0, 0])[i]) < 0.3, n));
+  }
+  assert.ok(r.leftUpperArm[2] < -60 && r.rightUpperArm[2] > 60, '腕は下りている');
 });
 
-test('jitter で少し動かしても、元から8度×jitter 以内', () => {
+test('jitter で少し違う形になる。書きかえても元のポーズは変わらない', () => {
   const base = Figure.boneRotations(Figure.POSE.run);
-  const j = Figure.boneRotations(Figure.POSE.run, 0.5, seq(0, 1, 0.5, 0.9));
-  for (const k of Object.keys(base)) base[k].forEach((v, i) => assert.ok(Math.abs(j[k][i] - v) <= 4, k));
+  const j = Figure.boneRotations(Figure.POSE.run, 0.5, seq(0.1, 0.9, 0.5, 0.8));
+  assert.notDeepStrictEqual(j, base);
+  base.leftUpperArm[0] = 999;
+  assert.notStrictEqual(Figure.boneRotations(Figure.POSE.run).leftUpperArm[0], 999);
+});
+
+test('お題のポーズは、難しさと種類でしぼれる（少なすぎない）', () => {
+  assert.ok(Figure.posesFor('easy').every((id) => Figure.POSE[id].lv === 1));
+  assert.ok(Figure.posesFor('hard').every((id) => Figure.POSE[id].lv >= 2));
+  assert.strictEqual(Figure.posesFor('???', '???').length, Figure.posesFor('normal').length);
+  for (const l of Object.keys(Figure.LEVELS)) for (const k of Figure.KINDS) {
+    const ids = Figure.posesFor(l, k.id);
+    assert.ok(ids.length >= 3 && ids.every((id) => Figure.POSE[id].kind === k.id), `${l} ${k.id}`);
+  }
+});
+
+test('小物を整える・左右反転する', () => {
+  const p = { kind: 'cup', size: null, scale: 1, hand: 'right', at: [-0.1, 0.02, 0.03], q: [0, Math.SQRT1_2, 0, Math.SQRT1_2] };
+  assert.strictEqual(Figure.cleanProps([p, { ...p, kind: 'nope' }, { ...p, q: [1, 1, 1, 1] }, { ...p, at: [NaN, 0, 0] }, null]).length, 1);
+  assert.deepStrictEqual(Figure.cleanProps('x'), []);
+  const m = Figure.mirrorProps([p])[0];
+  assert.strictEqual(m.hand, 'left');
+  assert.deepStrictEqual(m.at, [0.1, 0.02, 0.03]);
+  assert.deepStrictEqual(Figure.mirrorProps([m])[0], Figure.cleanProps([p])[0]);
 });
 
 test('ランダムな角度は難しさの範囲に入る', () => {
@@ -94,6 +110,7 @@ test('まとめ：ポーズごとの数と点、多いずれ', () => {
   assert.strictEqual(s.n, 4);
   assert.strictEqual(s.good, 2);
   assert.deepStrictEqual(s.poses.map((p) => [p.id, p.n, p.avg]), [['walk', 2, 1], ['run', 1, 1]]);
+  assert.deepStrictEqual(s.kinds.map((k) => [k.id, k.n, k.avg]), [['move', 3, 1]]);
   assert.deepStrictEqual(s.tags.map((t) => [t.id, t.n]), [['balance', 2], ['angle', 1]]);
   assert.strictEqual(Figure.summary(null).n, 0);
 });

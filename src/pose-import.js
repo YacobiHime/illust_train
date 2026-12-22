@@ -1,7 +1,7 @@
 'use strict';
 // ポーズのファイル（MMD の VPD・VRM の VRMA）を、このアプリのポーズ（VRM のボーン名 → [x,y,z] 度）に直す。
 // 直したポーズは、どのモデル（素体・VRM・PMX）にも当てられ、「ポーズを作る」で動かしたり保存したりできる。
-// ファイルの中身は読むだけ。three.js は使わない（node のテストでも動かせるように）。figure.js（Figure）の後に読み込む。
+// ファイルの中身は読むだけ。three.js は使わない（node のテストでも動かせるように）。pose-solve.js（PoseSolve）・figure.js（Figure）の後に読み込む。
 //
 // 向き：モデルは +Z を向き、モデルの左は +X、上は +Y（右手系）。MMD は左手系なので Z を反転して読む。
 // MMD のモデルは腕を約 35° 下げた形（A ポーズ）が基準なので、腕から先の回転はその分を直して T ポーズ基準にする。
@@ -9,80 +9,7 @@
 
 const PoseImport = (() => {
   const DEG = 180 / Math.PI;
-  // ---------- 四元数 [x, y, z, w] ----------
-  const Q = {
-    id: () => [0, 0, 0, 1],
-    mul(a, b) {
-      return [
-        a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
-        a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
-        a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
-        a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
-      ];
-    },
-    inv: (a) => [-a[0], -a[1], -a[2], a[3]],
-    norm(a) {
-      const l = Math.hypot(a[0], a[1], a[2], a[3]) || 1;
-      return a.map((v) => v / l);
-    },
-    axis(ax, ang) {
-      const s = Math.sin(ang / 2);
-      return [ax[0] * s, ax[1] * s, ax[2] * s, Math.cos(ang / 2)];
-    },
-    rot(q, v) {
-      const p = Q.mul(Q.mul(q, [v[0], v[1], v[2], 0]), Q.inv(q));
-      return [p[0], p[1], p[2]];
-    },
-    angle: (q) => 2 * Math.acos(Math.min(1, Math.abs(q[3]))),
-    slerp(a, b, t) {
-      let d = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
-      let bb = b;
-      if (d < 0) { d = -d; bb = b.map((v) => -v); }
-      if (d > 0.9995) return Q.norm(a.map((v, i) => v + (bb[i] - v) * t));
-      const th = Math.acos(d), s = Math.sin(th);
-      const ka = Math.sin((1 - t) * th) / s, kb = Math.sin(t * th) / s;
-      return a.map((v, i) => v * ka + bb[i] * kb);
-    },
-    /** 3 本の直交する軸（列）を持つ回転行列 → 四元数 */
-    fromBasis(x, y, z) {
-      const [m11, m12, m13, m21, m22, m23, m31, m32, m33] = [x[0], y[0], z[0], x[1], y[1], z[1], x[2], y[2], z[2]];
-      const tr = m11 + m22 + m33;
-      let q;
-      if (tr > 0) { const s = 0.5 / Math.sqrt(tr + 1); q = [(m32 - m23) * s, (m13 - m31) * s, (m21 - m12) * s, 0.25 / s]; }
-      else if (m11 > m22 && m11 > m33) { const s = 2 * Math.sqrt(1 + m11 - m22 - m33); q = [0.25 * s, (m12 + m21) / s, (m13 + m31) / s, (m32 - m23) / s]; }
-      else if (m22 > m33) { const s = 2 * Math.sqrt(1 + m22 - m11 - m33); q = [(m12 + m21) / s, 0.25 * s, (m23 + m32) / s, (m13 - m31) / s]; }
-      else { const s = 2 * Math.sqrt(1 + m33 - m11 - m22); q = [(m13 + m31) / s, (m23 + m32) / s, 0.25 * s, (m21 - m12) / s]; }
-      return Q.norm(q);
-    },
-  };
-  const V3 = {
-    add: (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]],
-    sub: (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]],
-    scale: (a, k) => [a[0] * k, a[1] * k, a[2] * k],
-    dot: (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2],
-    cross: (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]],
-    len: (a) => Math.hypot(a[0], a[1], a[2]),
-    unit(a) { const l = V3.len(a) || 1; return [a[0] / l, a[1] / l, a[2] / l]; },
-  };
-
-  /** 四元数 → オイラー角 'XYZ'（度。three.js と同じ決め方） */
-  function toEuler(q) {
-    const [x, y, z, w] = q;
-    const m11 = 1 - 2 * (y * y + z * z), m12 = 2 * (x * y - z * w), m13 = 2 * (x * z + y * w);
-    const m22 = 1 - 2 * (x * x + z * z), m23 = 2 * (y * z - x * w);
-    const m32 = 2 * (y * z + x * w), m33 = 1 - 2 * (x * x + y * y);
-    const ry = Math.asin(Math.max(-1, Math.min(1, m13)));
-    let rx, rz;
-    if (Math.abs(m13) < 0.9999999) { rx = Math.atan2(-m23, m33); rz = Math.atan2(-m12, m11); }
-    else { rx = Math.atan2(m32, m22); rz = 0; }
-    return [rx * DEG, ry * DEG, rz * DEG];
-  }
-  /** オイラー角 'XYZ'（度）→ 四元数 */
-  function fromEuler(r) {
-    const [c1, c2, c3] = r.map((v) => Math.cos(v / DEG / 2));
-    const [s1, s2, s3] = r.map((v) => Math.sin(v / DEG / 2));
-    return [s1 * c2 * c3 + c1 * s2 * s3, c1 * s2 * c3 - s1 * c2 * s3, c1 * c2 * s3 + s1 * s2 * c3, c1 * c2 * c3 - s1 * s2 * s3];
-  }
+  const { Q, V3, toEuler, fromEuler } = typeof PoseSolve !== 'undefined' ? PoseSolve : require('./pose-solve.js'); // 四元数・ベクトル・オイラー角の計算
   const round1 = (v) => Math.round(v * 10) / 10 || 0;
   const toBones = (qs) => {
     const out = {};

@@ -2206,21 +2206,22 @@ function onFigureDrill(p) {
   if ($('#page-history').classList.contains('active')) renderHistory();
 }
 
-/** 記録の画面：人体ドリルのポーズごとの数と点・多いずれ */
+/** 記録の画面：人体ドリルのポーズの種類ごと・ポーズごとの数と点、多いずれ */
 function renderFigureDrill() {
   const el = $('#figure-stats');
   if (!el) return;
   const all = S.figure_drills;
   if (!all.length) {
-    el.innerHTML = '<p class="muted">お手本窓の「人体」→「ドリル」で描いて答え合わせすると、ポーズごとの点がここに並びます。</p>';
+    el.innerHTML = '<p class="muted">お手本窓の「人体」→「ドリル」で描いて答え合わせすると、ポーズの種類ごとの点がここに並びます。</p>';
     return;
   }
   const s = Figure.summary(all.slice(-300));
   const pct = (avg) => `${Math.round((avg / 2) * 100)}%`;
-  const rows = s.poses.map((p) => `<tr><th>${esc(p.label)}</th><td>${p.n}回</td><td><span class="fg-bar"><i style="width:${Math.round((p.avg / 2) * 100)}%"></i></span> ${pct(p.avg)}</td></tr>`).join('');
+  const line = (p) => `<tr><th>${esc(p.label)}</th><td>${p.n}回</td><td><span class="fg-bar"><i style="width:${Math.round((p.avg / 2) * 100)}%"></i></span> ${pct(p.avg)}</td></tr>`;
   const tags = s.tags.slice(0, 3).map((t) => `<li><b>${esc(t.label)}</b>（${t.n}回）：${esc(t.tip)}</li>`).join('');
   el.innerHTML = `<p class="note">ぜんぶで${all.length}ポーズ。点は「合っていた」を100%、「少しずれた」を50%として、最近の300ポーズで出しています。</p>
-    <table class="fg-table">${rows}</table>${tags ? `<h3>多いずれ</h3><ul class="hd-tips">${tags}</ul>` : ''}`;
+    <table class="fg-table">${s.kinds.map(line).join('')}</table>
+    <details><summary>ポーズごとに見る（${s.poses.length}種類）</summary><table class="fg-table">${s.poses.map(line).join('')}</table></details>${tags ? `<h3>多いずれ</h3><ul class="hd-tips">${tags}</ul>` : ''}`;
 }
 
 /** 記録の画面：頭の角度ドリルの向きごとの点・苦手な向き・多いずれ */

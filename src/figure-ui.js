@@ -25,6 +25,7 @@ const FigureUI = (() => {
     $('#f-quality').value = st.quality;
     $('#f-controls').value = st.controls;
     $('#f-level').innerHTML = Object.entries(Figure.LEVELS).map(([k, l]) => `<option value="${k}">${esc(l.label)}</option>`).join('');
+    $('#f-kind').innerHTML = '<option value="all">すべてのポーズ</option>' + Figure.KINDS.map((k) => `<option value="${k.id}">${esc(k.label)}</option>`).join('');
     $('#f-show').innerHTML = Object.entries(Figure.SHOWS).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('');
     $('#f-lens').innerHTML = L.lensOptions();
     $('#f-lightp').innerHTML = L.lightOptions();
@@ -36,6 +37,7 @@ const FigureUI = (() => {
     $('#f-lens').value = String(f.lens);
     $('#f-structure').checked = !!f.structure;
     $('#f-level').value = f.level;
+    $('#f-kind').value = Figure.KINDS.some((k) => k.id === f.kind) ? f.kind : 'all';
     $('#f-show').value = f.show;
     $('#f-sec').value = String(f.sec);
     $('#f-count').value = String(f.count);
@@ -89,7 +91,7 @@ const FigureUI = (() => {
   async function applyPoseChoice(val, loud = true) {
     const G3 = window.Figure3D;
     const my = L.findMyPose(val);
-    if (my) { G3.setBones(my.bones, val); return true; }
+    if (my) { G3.setBones(my.bones, val, my.props || []); return true; }
     const v = findVpd(val);
     if (!v) {
       const id = Figure.POSE[val] ? val : 'stand';
@@ -206,7 +208,7 @@ const FigureUI = (() => {
     $('#f-status').textContent = idle ? '' : `${Math.min(F.idx + 1, n)} / ${n}`;
     $('#f-start').hidden = !idle;
     $('#f-stop').hidden = idle;
-    for (const id of ['#f-level', '#f-show', '#f-sec', '#f-count', '#f-model', '#f-pose', '#f-pose-list', '#f-lens', '#f-random', '#f-front']) $(id).disabled = !idle;
+    for (const id of ['#f-level', '#f-kind', '#f-show', '#f-sec', '#f-count', '#f-model', '#f-pose', '#f-pose-list', '#f-lens', '#f-random', '#f-front']) $(id).disabled = !idle;
     renderInfo();
   }
 
@@ -250,7 +252,7 @@ const FigureUI = (() => {
 
   async function next() {
     const f = fp();
-    const pose = Figure.pickPose(Math.random, F.cur && F.cur.pose);
+    const pose = Figure.pickPose(Math.random, F.cur && F.cur.pose, Figure.posesFor(f.level, f.kind));
     const v = Figure.randomView(f.level);
     F.cur = { pose, ...v };
     F.score = null;
@@ -402,7 +404,7 @@ const FigureUI = (() => {
   });
   $('#f-random').addEventListener('click', () => {
     if (!ready()) return;
-    const pose = Figure.pickPose(Math.random, window.Figure3D.pose);
+    const pose = Figure.pickPose(Math.random, window.Figure3D.pose, Figure.posesFor(fp().level, fp().kind));
     const v = Figure.randomView(fp().level);
     window.Figure3D.setPose(pose, { jitter: 0.6 });
     window.Figure3D.setView({ ...v, zoom: 1 });
@@ -418,7 +420,7 @@ const FigureUI = (() => {
     savePrefs();
     renderInfo();
   });
-  for (const [id, k, num] of [['#f-level', 'level'], ['#f-show', 'show'], ['#f-sec', 'sec', true], ['#f-count', 'count', true]]) {
+  for (const [id, k, num] of [['#f-level', 'level'], ['#f-kind', 'kind'], ['#f-show', 'show'], ['#f-sec', 'sec', true], ['#f-count', 'count', true]]) {
     $(id).addEventListener('change', (e) => set(k, num ? Number(e.target.value) : e.target.value));
   }
   $('#f-start').addEventListener('click', start);

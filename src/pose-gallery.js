@@ -1,13 +1,15 @@
 'use strict';
 // ポーズを絵で見て選ぶ画面（メイン窓の「3Dモデル」タブと、お手本窓で使う）。
-//   ・小さな棒人間の絵と名前で並べる。名前で探す・種類でしぼる・名前順に並べる
+//   ・小さな人形の絵と名前で並べる。名前で探す・種類でしぼる・名前順に並べる
 //   ・「整理する」で、自分のポーズの名前を変えたり、いくつか選んでまとめて消したりできる
 // figure.js・pose-import.js・pose-thumb.js・figure-lib.js の後に読み込む。
 
 const PoseGallery = (() => {
   const L = FigureLib;
   const esc = L.esc;
-  const GROUPS = { all: 'すべて', builtin: '組み込み', my: '自分のポーズ', vpd: '前の版の VPD' };
+  // 種類（組み込みのポーズは立つ・しぐさ…の種類ごと）
+  const GROUPS = { all: 'すべて', ...Object.fromEntries(Figure.KINDS.map((k) => [k.id, k.label])), my: '自分のポーズ', vpd: '前の版の VPD' };
+  const groupOf = (e) => e.kind || e.group;
   const S = { el: null, opts: null, q: '', group: 'all', sort: 'saved', organize: false, picked: new Set(), armed: false };
 
   function build() {
@@ -19,12 +21,12 @@ const PoseGallery = (() => {
         <div class="pg-head">
           <b class="pg-title">ポーズを選ぶ</b>
           <input class="pg-search" type="search" placeholder="名前で探す" title="名前の一部を入れると、合うものだけ出す">
-          <select class="pg-group" title="種類でしぼる"></select>
           <select class="pg-sort" title="並べ方"><option value="saved">並び：いつもの順</option><option value="name">並び：名前順</option></select>
           <span class="pg-spacer"></span>
           <button class="pg-organize" title="自分のポーズの名前を変えたり、まとめて消したりする">整理する</button>
           <button class="pg-close" title="閉じる（Esc）">閉じる</button>
         </div>
+        <div class="pg-groups" role="group" aria-label="種類でしぼる"></div>
         <p class="pg-help"></p>
         <div class="pg-grid"></div>
         <div class="pg-foot" hidden>
@@ -40,7 +42,7 @@ const PoseGallery = (() => {
     el.addEventListener('pointerdown', (e) => { if (e.target === el) close(); });
     el.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.stopPropagation(); close(); } });
     $('.pg-search').addEventListener('input', (e) => { S.q = e.target.value; render(); });
-    $('.pg-group').addEventListener('change', (e) => { S.group = e.target.value; render(); });
+    $('.pg-groups').addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) { S.group = b.dataset.group; render(); $('.pg-grid').scrollTop = 0; } });
     $('.pg-sort').addEventListener('change', (e) => { S.sort = e.target.value; render(); });
     $('.pg-organize').addEventListener('click', () => { S.organize = !S.organize; S.picked.clear(); S.armed = false; render(); });
     $('.pg-close').addEventListener('click', close);
@@ -89,21 +91,62 @@ const PoseGallery = (() => {
   const entries = () => L.poseEntries();
   function visible() {
     const q = S.q.trim().toLowerCase();
-    let list = entries().filter((e) => (S.organize ? e.group === 'my' : S.group === 'all' || e.group === S.group));
-    if (q) list = list.filter((e) => e.name.toLowerCase().includes(q));
+    let list = entries().filter((e) => (S.organize ? e.group === 'my' : S.group === 'all' || groupOf(e) === S.group));
+    if (q) list = list.filter((e) => e.name.toLowerCase().includes(q) || (e.kind && GROUPS[e.kind].includes(q)));
     if (S.sort === 'name') list = list.slice().sort((a, b) => a.name.localeCompare(b.name, 'ja', { numeric: true }));
     return list;
+  }
+
+  // ---------- 小さな絵 ----------
+  // 見えている所から少しずつ描く（ポーズが多くても、開くのを待たせない）。描いた絵は、閉じるまで取っておく
+  const drawn = new Map();
+  const thumbKey = (e) => (e.group === 'builtin' ? e.value : JSON.stringify([e.value, e.bones, e.props]));
+  const queue = new Map(); // カード → ポーズ
+  let watcher = null, drawing = 0;
+  function drawSome() {
+    const until = performance.now() + 12;
+    for (const [card, e] of queue) {
+      queue.delete(card);
+      if (!card.isConnected) continue;
+      const c = document.createElement('canvas');
+      c.width = 192;
+      c.height = 240;
+      PoseThumb.draw(c, e.bones, { props: e.props, air: e.air });
+      drawn.set(thumbKey(e), c);
+      card.querySelector('.pg-thumb').replaceChildren(c);
+      if (performance.now() > until) break;
+    }
+    drawing = queue.size ? requestAnimationFrame(drawSome) : 0;
+  }
+  function thumbs(cards, list) {
+    if (watcher) watcher.disconnect();
+    queue.clear();
+    const of = new Map();
+    watcher = new IntersectionObserver((seen) => {
+      for (const s of seen) {
+        if (!s.isIntersecting) { queue.delete(s.target); continue; }
+        if (!s.target.querySelector('canvas')) queue.set(s.target, of.get(s.target));
+      }
+      if (queue.size && !drawing) drawing = requestAnimationFrame(drawSome);
+    }, { root: S.el.querySelector('.pg-grid'), rootMargin: '150px' });
+    cards.forEach((card, i) => {
+      const e = list[i];
+      if (!e.bones) return;
+      const c = drawn.get(thumbKey(e));
+      if (c) { card.querySelector('.pg-thumb').replaceChildren(c); return; }
+      of.set(card, e);
+      watcher.observe(card);
+    });
   }
 
   function render() {
     const el = S.el;
     const $ = (s) => el.querySelector(s);
     const all = entries();
-    const groups = Object.keys(GROUPS).filter((g) => g === 'all' || all.some((e) => e.group === g));
+    const groups = Object.keys(GROUPS).filter((g) => g === 'all' || all.some((e) => groupOf(e) === g));
     if (!groups.includes(S.group)) S.group = 'all';
-    $('.pg-group').innerHTML = groups.map((g) => `<option value="${g}">${GROUPS[g]}（${g === 'all' ? all.length : all.filter((e) => e.group === g).length}）</option>`).join('');
-    $('.pg-group').value = S.group;
-    $('.pg-group').disabled = S.organize;
+    $('.pg-groups').innerHTML = groups.map((g) => `<button data-group="${g}" class="${g === S.group ? 'on' : ''}" aria-pressed="${g === S.group}">${GROUPS[g]}<small>${g === 'all' ? all.length : all.filter((e) => groupOf(e) === g).length}</small></button>`).join('');
+    $('.pg-groups').hidden = S.organize;
     $('.pg-organize').classList.toggle('on', S.organize);
     $('.pg-organize').textContent = S.organize ? '整理を終わる' : '整理する';
     $('.pg-title').textContent = S.organize ? '自分のポーズを整理する' : 'ポーズを選ぶ';
@@ -112,18 +155,16 @@ const PoseGallery = (() => {
       : '絵を押すと、そのポーズにします。色は 青＝モデルの左・赤＝右・緑＝体の真ん中。';
     const list = visible();
     const cur = S.opts ? S.opts.current : '';
-    $('.pg-grid').innerHTML = list.length ? list.map((e) => `
-      <div class="pg-card${e.value === cur ? ' current' : ''}${S.picked.has(e.key) ? ' picked' : ''}${S.organize ? ' organize' : ''}" data-value="${esc(e.value)}" title="${esc(e.tip || e.name)}" tabindex="0">
+    // 種類が混ざっているときは、種類ごとに見出しを付ける
+    const heads = !S.organize && S.sort !== 'name' && new Set(list.map(groupOf)).size > 1;
+    $('.pg-grid').innerHTML = list.length ? list.map((e, i) => `
+      ${heads && (!i || groupOf(list[i - 1]) !== groupOf(e)) ? `<h4 class="pg-kind">${GROUPS[groupOf(e)]}</h4>` : ''}<div class="pg-card${e.value === cur ? ' current' : ''}${S.picked.has(e.key) ? ' picked' : ''}${S.organize ? ' organize' : ''}" data-value="${esc(e.value)}" title="${esc(e.tip || e.name)}" tabindex="0">
         ${S.organize ? `<input type="checkbox" class="pg-check" tabindex="-1" ${S.picked.has(e.key) ? 'checked' : ''}>` : ''}
-        ${e.bones ? '<canvas class="pg-thumb" width="120" height="150"></canvas>' : '<div class="pg-thumb pg-novpd">VPD</div>'}
+        <div class="pg-thumb${e.bones ? '' : ' pg-novpd'}">${e.bones ? '' : 'VPD'}</div>
         ${S.organize ? `<textarea class="pg-name-in" rows="2" maxlength="40" data-key="${esc(e.key)}" title="名前を変える（Enter で決める）">${esc(e.name)}</textarea>` : `<span class="pg-name">${esc(e.name)}</span>`}
-        ${e.group === 'my' && !S.organize ? '' : e.group === 'builtin' && S.group === 'all' ? '<span class="pg-tag">組み込み</span>' : ''}
+        ${e.group === 'my' && !S.organize && !heads && S.group === 'all' ? '<span class="pg-tag">自分</span>' : ''}
       </div>`).join('') : `<p class="pg-empty">${S.organize ? '自分のポーズはまだありません。' : '合うポーズがありません。'}</p>`;
-    const cards = [...el.querySelectorAll('.pg-card')];
-    cards.forEach((card, i) => {
-      const c = card.querySelector('canvas');
-      if (c) PoseThumb.draw(c, list[i].bones);
-    });
+    thumbs([...el.querySelectorAll('.pg-card')], list);
     renderFoot();
     const curCard = el.querySelector('.pg-card.current');
     if (curCard && !S.organize) curCard.scrollIntoView({ block: 'nearest' });
@@ -156,6 +197,9 @@ const PoseGallery = (() => {
   function close() {
     if (!S.el || S.el.hidden) return;
     S.el.hidden = true;
+    if (watcher) watcher.disconnect();
+    queue.clear();
+    drawn.clear();
     const after = S.opts && S.opts.onClose;
     S.opts = null;
     if (after) after();

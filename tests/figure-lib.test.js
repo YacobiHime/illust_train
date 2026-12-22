@@ -81,6 +81,15 @@ test('自分のポーズ：保存・上書き・一覧・消す', () => {
   assert.doesNotMatch(L.poseOptions(), /手を大きく振る/);
 });
 
+test('自分のポーズ：椅子などの小物も一緒に覚え、小物なしで上書きすると消える', () => {
+  const { L } = setup();
+  const { bones, props } = Figure.poseShape(Figure.POSE.tea);
+  const p = L.saveMyPose('お茶', bones, null, props);
+  assert.deepStrictEqual(L.findMyPose(Figure.MY + p.key).props.map((x) => x.kind), props.map((x) => x.kind));
+  L.saveMyPose('お茶', bones, p.key, []);
+  assert.strictEqual(L.findMyPose(Figure.MY + p.key).props, undefined);
+});
+
 test('自分のポーズ：壊れた保存データは外す', () => {
   const lib = { models: [], vpds: [], poses: [{ key: 'ok1', name: 'A', bones: {} }, { key: 'ok1', name: 'dup' }, { key: 'BAD!', name: 'x' }, null, { key: 'ok2', name: '' }] };
   const { L } = setup({ 'oekaki-3d-library': JSON.stringify(lib) });

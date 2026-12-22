@@ -37,7 +37,7 @@ const DEFAULTS = {
   // 頭の角度ドリル（ox・oy・size … 答え合わせのガイドの位置と大きさ。描く位置は毎回だいたい同じなので覚えておく）
   drill: { level: 'normal', show: 'figure', sec: 60, count: 5, ox: 0, oy: 0, size: 1, fold: false },
   // 人体（3D）。yaw・pitch・lens・light … 自由に見るときの角度とレンズと光の向き
-  figure: { model: 'study', pose: 'stand', look: 'color', structure: false, yaw: 25, pitch: 8, lens: 50, light: -40, level: 'normal', show: 'look', sec: 120, count: 3, fold: false, introSeen: false, models: [], vpds: [] },
+  figure: { model: 'study', pose: 'stand', look: 'color', structure: false, yaw: 25, pitch: 8, lens: 50, light: -40, level: 'normal', kind: 'all', show: 'look', sec: 120, count: 3, fold: false, introSeen: false, models: [], vpds: [] },
   win: null, // { x, y, w, h }
 };
 function loadPrefs() {

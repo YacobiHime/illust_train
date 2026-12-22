@@ -150,16 +150,13 @@ test('ファイルを読み込んで、自分のポーズと手の形として�
 });
 
 test('ポーズの小さな絵：T ポーズは腕が横、立つ形は腕が下', () => {
-  global.PoseImport = PI;
   const T = require('../src/pose-thumb.js');
-  const tip = (r, n) => r.segs.find((s) => s.name === n).b;
-  const t = T.segments({});
-  assert.ok(tip(t, 'leftHandTip')[0] > 0.7, '左手は +X（モデルの左）');
-  assert.ok(tip(t, 'rightHandTip')[0] < -0.7);
-  assert.ok(Math.abs(tip(t, 'leftFootTip')[1]) < 0.1, '足先は床の近く');
-  const s = T.segments(Figure.boneRotations(Figure.POSE.stand));
-  assert.ok(tip(s, 'leftHandTip')[1] < 0.95, '立つ形では手が腰より下');
-  assert.ok(t.head[1] > 1.5, '頭はいちばん上');
+  const t = T.skeleton({}).P;
+  assert.ok(t.leftMiddleDistal[0] > 0.6, '左手は +X（モデルの左）');
+  assert.ok(t.rightMiddleDistal[0] < -0.6);
+  assert.ok(Math.abs(t.leftToes[1]) < 0.05, 'つま先は床の近く');
+  assert.ok(t.head[1] > 1.3, '頭はいちばん上');
+  assert.ok(T.skeleton(Figure.boneRotations(Figure.POSE.stand)).P.leftHand[1] < 0.95, '立つ形では手が腰より下');
 });
 
 test('絵で選ぶ一覧：組み込み・自分のポーズを並べ、名前を変え・まとめて消せる', () => {
@@ -173,6 +170,8 @@ test('絵で選ぶ一覧：組み込み・自分のポーズを並べ、名前�
   L.saveMyPose('う', {});
   const e = L.poseEntries();
   assert.strictEqual(e.filter((x) => x.group === 'builtin').length, Figure.POSES.length);
+  assert.ok(e.filter((x) => x.group === 'builtin').every((x) => Figure.KINDS.some((k) => k.id === x.kind)));
+  assert.ok(e.find((x) => x.value === 'chair').props.some((p) => p.kind === 'chair'));
   assert.deepStrictEqual(e.filter((x) => x.group === 'my').map((x) => x.name), ['あ', 'い', 'う']);
   assert.ok(e.find((x) => x.value === Figure.MY + a.key).bones.leftUpperArm);
   assert.ok(L.renameMyPose(a.key, '  手を  下げる '));

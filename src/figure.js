@@ -1,129 +1,45 @@
 'use strict';
 // 人体（3D）：ポーズの一覧・ランダムな見る角度・記録の整え方（画面を持たない部分。tests/figure.test.js で確かめる）
 //
-// ポーズは VRM の「正規化したボーン」（Tポーズで回転が0、軸は世界と同じ）の回転で書く。
-// モデルは +Z を向き、モデルの左手が +X。角度は度で [x, y, z]（three.js の Euler 'XYZ'）。
+// 組み込みのポーズは poses.js に「足はここ、手は腰に」のように書いてあり、pose-solve.js がモデルの体に合わせて関節の角度に直す。
+// 角度は、VRM の「正規化したボーン」（T ポーズで回転が0、軸は世界と同じ）の回転。モデルは +Z を向き、モデルの左手が +X。
+// 度で [x, y, z]（three.js の Euler 'XYZ'）。自分のポーズ（保存したもの・読み込んだもの）は、この角度のまま覚える。
 //   腕：z で下ろす（左は −、右は ＋）、x で前後に振る（− が前）
 //   ひじ：y で曲げる（左は −、右は ＋ で前に曲がる）
 //   脚：x で前後に上げる（− が前）、ひざは x ＋ で後ろに曲がる
 //   背骨・首・頭：x ＋ で前にかがむ、y ＋ でモデルの左を向く、z で横にかしげる
-// 左右で同じ形のところは L だけ書けば、R は左右反転（y と z の符号を変える）して使う。
+// 左右反転は、骨の左右を入れかえて、y と z の符号を変える。
 
 const Figure = (() => {
+  const Solve = typeof PoseSolve !== 'undefined' ? PoseSolve : require('./pose-solve.js');
+  const { POSES, KINDS } = typeof PoseData !== 'undefined' ? PoseData : require('./poses.js');
   /** 左右を反転した回転（X を軸にした鏡映。x はそのまま、y と z の符号を変える） */
   const mirror = (r) => [r[0], -r[1], -r[2]];
 
-  // 腕の下ろし方の基本（気をつけより少し開く）
-  const ARM_DOWN = -72;
-
-  const POSES = [
-    {
-      id: 'stand', label: '立つ', tip: '左右の肩・腰の高さと、足の裏が床に着く角度を見る',
-      C: {},
-      L: { upperArm: [0, 0, ARM_DOWN], lowerArm: [0, -8, 0] },
-    },
-    {
-      id: 'contrapposto', label: '片足に重心', tip: '体重の乗った脚の側で腰が上がり、肩は下がる（腰と肩の線が逆に傾く）',
-      C: { hips: [0, 0, -7], spine: [0, 0, 4], chest: [0, 0, 5], neck: [0, 0, -3], head: [0, 0, -4] },
-      L: { upperArm: [14, 0, -50], lowerArm: [0, -25, -88], hand: [0, 0, 20], upperLeg: [-6, 0, 6], lowerLeg: [14, 0, 0] },
-      R: { upperArm: [0, 0, 75], lowerArm: [0, 10, 0], upperLeg: [0, 0, -8], foot: [0, 0, -6] },
-    },
-    {
-      id: 'walk', label: '歩く', tip: '前に出した脚と反対の腕が前。肩と腰が少し逆にねじれる',
-      C: { spine: [3, 5, 0], chest: [0, 5, 0], head: [0, -8, 0] },
-      L: { upperArm: [22, 0, ARM_DOWN - 3], lowerArm: [0, -10, 0], upperLeg: [-28, 0, 0], lowerLeg: [10, 0, 0], foot: [-12, 0, 0] },
-      R: { upperArm: [-28, 0, 75], lowerArm: [0, 30, 0], upperLeg: [16, 0, 0], lowerLeg: [28, 0, 0], foot: [10, 0, 0] },
-    },
-    {
-      id: 'run', label: '走る', tip: '体が前に倒れ、ひじは90度くらいに曲がる。後ろ足のかかとが高く上がる',
-      C: { spine: [14, 8, 0], chest: [6, 6, 0], neck: [-12, -6, 0], head: [-6, -6, 0] },
-      L: { upperArm: [45, 0, -72], lowerArm: [0, -85, 0], upperLeg: [-62, 0, 0], lowerLeg: [70, 0, 0], foot: [-10, 0, 0] },
-      R: { upperArm: [-50, 0, 72], lowerArm: [0, 95, 0], upperLeg: [22, 0, 0], lowerLeg: [85, 0, 0], foot: [25, 0, 0] },
-    },
-    {
-      id: 'chair', label: '椅子に座る', tip: '太ももの長さが見えにくい向きでは、ひざの位置で長さを確かめる', seat: true,
-      C: { spine: [6, 0, 0], neck: [-4, 0, 0] },
-      L: { upperArm: [-18, 0, -70], lowerArm: [0, -45, 0], upperLeg: [-88, 0, 4], lowerLeg: [86, 0, 0], foot: [0, 0, 0] },
-    },
-    {
-      id: 'hugknees', label: '体育座り', tip: '背中が丸くなり、すねと太ももで三角ができる', ground: true,
-      C: { hips: [-20, 0, 0], spine: [24, 0, 0], chest: [18, 0, 0], neck: [6, 0, 0], head: [-6, 0, 0] },
-      L: { upperArm: [-30, 0, -70], lowerArm: [0, -70, -10], upperLeg: [-120, 0, 6], lowerLeg: [104, 0, 0], foot: [10, 0, 0] },
-    },
-    {
-      id: 'squat', label: 'しゃがむ', tip: '頭・腰・かかとが縦にそろうとバランスがとれて見える',
-      C: { spine: [26, 0, 0], chest: [10, 0, 0], neck: [-18, 0, 0], head: [-10, 0, 0] },
-      L: { upperArm: [-55, 0, -65], lowerArm: [0, -30, 0], upperLeg: [-112, 0, 12], lowerLeg: [140, 0, 0], foot: [-30, 0, 0] },
-    },
-    {
-      id: 'wave', label: '手を挙げる', tip: '腕を上げると、その側の肩も一緒に上がる',
-      C: { spine: [0, 0, 3], chest: [0, 0, 3], head: [0, 0, 6] },
-      L: { upperArm: [0, 0, ARM_DOWN], lowerArm: [0, -8, 0] },
-      R: { shoulder: [0, 0, -12], upperArm: [-10, 0, -62], lowerArm: [0, -10, -35], hand: [0, 0, -10] },
-    },
-    {
-      id: 'lookback', label: '振り返る', tip: '腰→胸→首→頭の順に少しずつねじれる。首筋の線を追う',
-      C: { spine: [0, 14, 0], chest: [0, 16, 0], upperChest: [0, 10, 0], neck: [0, 18, 0], head: [-4, 26, 0] },
-      L: { upperArm: [20, 0, -70], lowerArm: [0, -10, 0], upperLeg: [0, 0, 2] },
-      R: { upperArm: [-15, 0, 70], lowerArm: [0, 20, 0], upperLeg: [-6, 0, -2], lowerLeg: [10, 0, 0] },
-    },
-    {
-      id: 'stretch', label: '伸び', tip: '腕を上げると胸が上がり、わき腹が長くなる',
-      C: { spine: [-8, 0, 0], chest: [-6, 0, 0], neck: [-6, 0, 0], head: [-12, 0, 0] },
-      L: { shoulder: [0, 0, 10], upperArm: [0, 0, 70], lowerArm: [0, 0, 15] },
-    },
-    {
-      id: 'reach', label: '前に手を伸ばす', tip: '前にかがむと、背中から腰までが1本の弓になる',
-      C: { spine: [28, -10, 0], chest: [14, -8, 0], neck: [-20, 0, 0], head: [-14, 6, 0] },
-      L: { upperArm: [10, 0, -72], lowerArm: [0, -25, 0], upperLeg: [-8, 0, 2], lowerLeg: [24, 0, 0] },
-      R: { shoulder: [0, 6, 0], upperArm: [0, 75, 30], lowerArm: [0, 8, 0], upperLeg: [32, 0, 0], lowerLeg: [4, 0, 0], foot: [14, 0, 0] },
-    },
-    {
-      id: 'jump', label: 'ジャンプ', tip: '空中では体が弓なりになる。足先まで伸ばすと高く見える', air: true,
-      C: { spine: [-10, 0, 0], chest: [-8, 0, 0], head: [-10, 0, 0] },
-      L: { upperArm: [0, 0, 45], lowerArm: [0, 0, 20], upperLeg: [-30, 0, 8], lowerLeg: [80, 0, 0], foot: [40, 0, 0] },
-      R: { upperArm: [-10, 0, -40], lowerArm: [0, 0, -10], upperLeg: [12, 0, -6], lowerLeg: [50, 0, 0], foot: [40, 0, 0] },
-    },
-    {
-      id: 'kick', label: '蹴る', tip: '蹴る脚と反対に、上半身は少し後ろへ倒れてバランスをとる',
-      C: { spine: [-12, -10, 0], chest: [-4, -6, 0], neck: [8, 6, 0], head: [8, 6, 0] },
-      L: { upperArm: [-35, 0, -60], lowerArm: [0, -100, 0], upperLeg: [-85, 0, 4], lowerLeg: [8, 0, 0], foot: [-30, 0, 0] },
-      R: { upperArm: [25, 0, 60], lowerArm: [0, 80, 0], upperLeg: [6, 0, -4], lowerLeg: [10, 0, 0], foot: [0, 0, -4] },
-    },
-  ];
   const POSE = Object.fromEntries(POSES.map((p) => [p.id, p]));
 
-  const SIDE_BONES = ['shoulder', 'upperArm', 'lowerArm', 'hand', 'upperLeg', 'lowerLeg', 'foot', 'toes'];
-  const CENTER_BONES = ['hips', 'spine', 'chest', 'upperChest', 'neck', 'head'];
-
   /**
-   * ポーズを、VRM のボーン名 → [x, y, z]（度）にする。
-   * jitter（0〜1）を渡すと、rng で各関節を少しずつ動かす（同じポーズでも毎回少し違う形になる）。
+   * 組み込みのポーズを解いて、VRM のボーン名 → [x, y, z]（度）にする（手の形も入れる）。
+   *   skel：モデルの T ポーズでの骨の位置（ボーン名 → [x, y, z]。床が y = 0）。渡すと、そのモデルの体に合わせる。省くと標準の体
+   *   jitter（0〜1）：足の着く所や手の触れる所は保ったまま、毎回少し違う形にする
+   * 返すもの：{ bones, support（腰から見た、重心の真下の [x, z]。メートル）, props（椅子・本などの小物。下の cleanProps の形） }
    */
-  function boneRotations(pose, jitter = 0, rng = Math.random) {
-    const out = {};
-    const j = (r) => (jitter > 0 ? r.map((v) => Math.round(v + (rng() * 2 - 1) * 8 * jitter)) : r.slice());
-    for (const b of CENTER_BONES) if (pose.C && pose.C[b]) out[b] = j(pose.C[b]);
-    const L = pose.L || {};
-    const R = pose.R || null;
-    for (const b of SIDE_BONES) {
-      const name = b[0].toUpperCase() + b.slice(1);
-      if (L[b]) out['left' + name] = j(L[b]);
-      const r = R ? R[b] : L[b] ? mirror(L[b]) : null;
-      if (r) out['right' + name] = j(r);
-    }
-    return out;
+  function solvePose(pose, { skel, jitter = 0, rng = Math.random } = {}) {
+    const r = Solve.solve(pose, skel, { jitter, rng });
+    return { bones: cleanBones({ ...r.bones, ...handBones(r.hands.L, 'left'), ...handBones(r.hands.R, 'right') }), support: r.support, props: r.props };
   }
+  const solved = new Map(); // 標準の体で解いたもの（一覧の小さな絵で何度も使う）
+  /** 標準の体で解いた { bones, support, props }（使い回すので、書きかえないこと） */
+  function poseShape(pose) {
+    if (!solved.has(pose)) solved.set(pose, solvePose(pose));
+    return solved.get(pose);
+  }
+  /** 標準の体で解いた関節の角度 */
+  const boneRotations = (pose, jitter = 0, rng = Math.random) => cleanBones(jitter > 0 ? solvePose(pose, { jitter, rng }).bones : poseShape(pose).bones);
 
   // ---- 自分で作るポーズ ----
   // ボーンのつながり（VRM の名前。親 → 子）。ポーズを作るとき、ドラッグの回転を親の向きから直すのに使う
-  const BONE_PARENT = { hips: null, spine: 'hips', chest: 'spine', upperChest: 'chest', neck: 'upperChest', head: 'neck' };
-  for (const s of ['left', 'right']) {
-    Object.assign(BONE_PARENT, {
-      [`${s}Shoulder`]: 'upperChest', [`${s}UpperArm`]: `${s}Shoulder`, [`${s}LowerArm`]: `${s}UpperArm`, [`${s}Hand`]: `${s}LowerArm`,
-      [`${s}UpperLeg`]: 'hips', [`${s}LowerLeg`]: `${s}UpperLeg`, [`${s}Foot`]: `${s}LowerLeg`, [`${s}Toes`]: `${s}Foot`,
-    });
-  }
+  const BONE_PARENT = { ...Solve.PARENT };
   // 指（VRM 1.0 の名前）。親指は 中手（Metacarpal）・基節（Proximal）・末節（Distal）、ほかの指は 基節・中節（Intermediate）・末節
   const FINGERS = ['Thumb', 'Index', 'Middle', 'Ring', 'Little'];
   const FINGER_PARTS = { Thumb: ['Metacarpal', 'Proximal', 'Distal'], Index: ['Proximal', 'Intermediate', 'Distal'] };
@@ -166,6 +82,8 @@ const Figure = (() => {
       f: { Thumb: FIST_THUMB, Index: curl(0, 0, 0, -10), Middle: curl(0, 0, 0, 8), Ring: FIST, Little: FIST } },
     { id: 'hold', label: '物を持つ', tip: '棒やコップを持つくらいに丸めた手',
       f: { Thumb: thumb([15, 28, -10], [0, 12, -12], [0, 18, 0]), Index: curl(45, 50, 30, -2), Middle: curl(50, 55, 30), Ring: curl(55, 60, 32, 2), Little: curl(60, 62, 34, 4) } },
+    { id: 'pinch', label: 'つまむ', tip: '親指と人さし指でつまみ、残りの指は軽く曲げる',
+      f: { Thumb: thumb([12, 30, -14], [0, 12, -12], [0, 14, 0]), Index: curl(42, 38, 18, -2), Middle: curl(46, 42, 20), Ring: curl(38, 36, 18, 3), Little: curl(30, 32, 16, 7) } },
     { id: 'flat', label: 'まっすぐ', tip: '指をそろえてのばした手（T ポーズと同じ）', f: {} },
   ];
   const HAND = Object.fromEntries(HANDS.map((h) => [h.id, h]));
@@ -268,12 +186,40 @@ const Figure = (() => {
     }
     return cleanBones(out);
   }
-  /** 自分のポーズ（{ key, name, bones }）を整える。おかしいものは null */
+  // ---- 小物（椅子・本など） ----
+  // { kind, size（cm。種類ごとの寸法か null）, scale（体の大きさ）, hand（持つ手 'left' / 'right'。床に置く物は null）,
+  //   at・q（位置メートルと向き。床に置く物は腰の真下の床から、持つ物は手から見たもの）, toHand・to（弓の弦を引く手など） }
+  const PROP_KINDS = new Set(['chair', ...POSES.flatMap((p) => (p.props || []).map((g) => g.kind))]);
+  const numbers = (a, n, max) => (Array.isArray(a) && a.length === n && a.every((v) => Number.isFinite(v) && Math.abs(v) <= max) ? a.map((v) => Math.round(v * 1e4) / 1e4) : null);
+  const isHand = (s) => s === 'left' || s === 'right';
+  /** 小物の一覧を整える（保存したものを読むとき）。おかしいものは捨てる */
+  function cleanProps(list) {
+    return (Array.isArray(list) ? list : []).slice(0, 6).map((p) => {
+      if (!p || !PROP_KINDS.has(p.kind)) return null;
+      const at = numbers(p.at, 3, 5), q = numbers(p.q, 4, 1.01), to = isHand(p.toHand) && numbers(p.to, 3, 5);
+      if (!at || !q || Math.abs(Math.hypot(...q) - 1) > 0.02) return null;
+      const size = Array.isArray(p.size) && p.size.length < 4 && p.size.every((v) => v > 0 && v <= 400) ? p.size.map((v) => Math.round(v * 100) / 100) : null;
+      const scale = p.scale > 0.1 && p.scale < 10 ? Math.round(p.scale * 1e4) / 1e4 : 1;
+      return { kind: p.kind, size, scale, hand: isHand(p.hand) ? p.hand : null, at, q, ...(to ? { toHand: p.toHand, to } : {}) };
+    }).filter(Boolean);
+  }
+  /** 小物を左右反転する（mirrorAll と一緒に使う） */
+  function mirrorProps(list) {
+    const other = (h) => (h === 'left' ? 'right' : h === 'right' ? 'left' : null);
+    const flipX = ([x, y, z]) => [-x || 0, y, z];
+    return cleanProps(list).map((p) => ({
+      ...p, hand: other(p.hand), at: flipX(p.at), q: [p.q[0], -p.q[1] || 0, -p.q[2] || 0, p.q[3]],
+      ...(p.to ? { toHand: other(p.toHand), to: flipX(p.to) } : {}),
+    }));
+  }
+
+  /** 自分のポーズ（{ key, name, bones, props（小物があるときだけ） }）を整える。おかしいものは null */
   function cleanUserPose(p) {
     if (!p || typeof p !== 'object' || typeof p.key !== 'string' || !/^[a-z0-9]{1,24}$/.test(p.key)) return null;
     const name = String(p.name || '').replace(/\s+/g, ' ').trim().slice(0, 40);
     if (!name) return null;
-    return { key: p.key, name, bones: cleanBones(p.bones) };
+    const props = cleanProps(p.props);
+    return { key: p.key, name, bones: cleanBones(p.bones), ...(props.length ? { props } : {}) };
   }
 
   // ---- 見る角度 ----
@@ -281,9 +227,9 @@ const Figure = (() => {
   // pitch：カメラの高さ（＋＝見下ろす、−＝見上げる）
   // lens：35mm 判に直した焦点距離（小さいほどパースが強い）
   const LEVELS = {
-    easy: { label: 'やさしい', yaw: [-60, 60], back: 0.15, pitch: [-8, 15], lens: [50, 85] },
-    normal: { label: 'ふつう', yaw: [-180, 180], back: 0, pitch: [-25, 35], lens: [35, 50] },
-    hard: { label: 'むずかしい', yaw: [-180, 180], back: 0, pitch: [-55, 65], lens: [24, 35] },
+    easy: { label: 'やさしい', lv: [1], yaw: [-60, 60], back: 0.15, pitch: [-8, 15], lens: [50, 85] },
+    normal: { label: 'ふつう', lv: [1, 2], yaw: [-180, 180], back: 0, pitch: [-25, 35], lens: [35, 50] },
+    hard: { label: 'むずかしい', lv: [2, 3], yaw: [-180, 180], back: 0, pitch: [-55, 65], lens: [24, 35] },
   };
   const LENSES = [24, 35, 50, 85];
 
@@ -302,6 +248,18 @@ const Figure = (() => {
     const lens = L.lens[Math.floor(rng() * L.lens.length)];
     const light = Math.round(between(rng, [-150, 150]));
     return { yaw, pitch, lens, light };
+  }
+
+  /** お題に使うポーズの id。難しさ（ポーズの lv）と種類でしぼる。少なすぎるときは、近い難しさのものも足す */
+  function posesFor(level, kind = 'all') {
+    const list = POSES.filter((p) => p.kind === kind);
+    const from = list.length ? list : POSES;
+    const want = new Set((LEVELS[level] || LEVELS.normal).lv);
+    for (const more of level === 'hard' ? [2, 1] : [2, 3]) {
+      if (from.filter((p) => want.has(p.lv)).length > 2) break;
+      want.add(more);
+    }
+    return from.filter((p) => want.has(p.lv)).map((p) => p.id);
   }
 
   /** 次のポーズ（直前と同じものは避ける） */
@@ -387,12 +345,16 @@ const Figure = (() => {
       .filter(([id]) => POSE[id])
       .map(([id, p]) => ({ id, label: POSE[id].label, n: p.n, avg: p.pts / p.n }))
       .sort((a, b) => b.n - a.n);
+    const kinds = KINDS.map((k) => {
+      const of = poses.filter((p) => POSE[p.id].kind === k.id), n = of.reduce((a, p) => a + p.n, 0);
+      return { ...k, n, avg: n ? of.reduce((a, p) => a + p.avg * p.n, 0) / n : 0 };
+    }).filter((k) => k.n);
     const tags = Object.entries(tagN)
       .filter(([id]) => TAG[id])
       .map(([id, n]) => ({ id, n, label: TAG[id].label, tip: TAG[id].tip }))
       .sort((a, b) => b.n - a.n);
     const good = list.filter((r) => r.score === 2).length;
-    return { n: list.length, good, poses, tags };
+    return { n: list.length, good, poses, kinds, tags };
   }
 
   // ---------- 3D の見方（操作方法・画質） ----------
@@ -463,10 +425,10 @@ const Figure = (() => {
   }
 
   return {
-    POSES, POSE, LEVELS, LENSES, SCORES, TAGS, TAG, SHOWS, MEMORY_MS, MODELS, CONTROLS, QUALITY,
-    mirror, boneRotations, lensFov, randomView, pickPose, describe, cleanTags, cleanRecord, summary,
+    POSES, POSE, KINDS, LEVELS, LENSES, SCORES, TAGS, TAG, SHOWS, MEMORY_MS, MODELS, CONTROLS, QUALITY,
+    mirror, solvePose, poseShape, boneRotations, lensFov, randomView, posesFor, pickPose, describe, cleanTags, cleanRecord, summary,
     controlsOf, controlsHelp, qualityOf, cleanViewSettings, LIGHTS, lightPresetOf,
-    BONE_PARENT, BONE_NAMES, BODY_BONES, FINGER_BONES, HANDS, HAND, handBones, handShapeOf, withHand, MY, jointInfo, wrapDeg, cleanBones, mirrorSide, mirrorAll, cleanUserPose,
+    BONE_PARENT, BONE_NAMES, BODY_BONES, FINGER_BONES, HANDS, HAND, handBones, handShapeOf, withHand, MY, jointInfo, wrapDeg, cleanBones, mirrorSide, mirrorAll, cleanUserPose, PROP_KINDS, cleanProps, mirrorProps,
   };
 })();
 

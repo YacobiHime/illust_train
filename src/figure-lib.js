@@ -80,14 +80,14 @@ const FigureLib = (() => {
   const myPoses = () => lib().poses;
   /** 'my:' + key の自分のポーズ（無ければ null） */
   const findMyPose = (val) => (String(val).startsWith(Figure.MY) ? myPoses().find((p) => Figure.MY + p.key === val) || null : null);
-  /** ポーズを保存する。key を渡すとそのポーズを上書きする。保存したもの（整えた形）を返す */
-  function saveMyPose(name, bones, key = null) {
+  /** ポーズを保存する。key を渡すとそのポーズを上書きする。props は小物（椅子・本など）。保存したもの（整えた形）を返す */
+  function saveMyPose(name, bones, key = null, props = []) {
     const l = lib();
-    const old = key ? l.poses.find((p) => p.key === key) : null;
-    const p = Figure.cleanUserPose({ key: old ? old.key : newKey(), name, bones });
+    const i = key ? l.poses.findIndex((p) => p.key === key) : -1;
+    const p = Figure.cleanUserPose({ key: i >= 0 ? key : newKey(), name, bones, props });
     if (!p) throw new Error('ポーズの名前を入れてください');
-    if (!old && l.poses.length >= MAX_POSES) throw new Error(`保存できるポーズは ${MAX_POSES} こまでです。使わないものを消してください`);
-    if (old) Object.assign(old, p);
+    if (i < 0 && l.poses.length >= MAX_POSES) throw new Error(`保存できるポーズは ${MAX_POSES} こまでです。使わないものを消してください`);
+    if (i >= 0) l.poses[i] = p;
     else l.poses.push(p);
     saveLib(l);
     return p;
@@ -118,12 +118,12 @@ const FigureLib = (() => {
     return before - l.poses.length;
   }
   /**
-   * ポーズの一覧（絵で選ぶ画面用）。{ value, name, group: 'builtin' | 'my' | 'vpd', bones（VPD は null）, tip }
+   * ポーズの一覧（絵で選ぶ画面用）。{ value, name, group: 'builtin' | 'my' | 'vpd', kind（組み込みの種類）, bones（VPD は null）, props（小物）, air（宙に浮く高さ）, tip }
    */
   function poseEntries() {
     return [
-      ...Figure.POSES.map((p) => ({ value: p.id, name: p.label, group: 'builtin', bones: Figure.boneRotations(p), tip: p.tip || '' })),
-      ...myPoses().map((p) => ({ value: Figure.MY + p.key, key: p.key, name: p.name, group: 'my', bones: p.bones, tip: '' })),
+      ...Figure.POSES.map((p) => { const s = Figure.poseShape(p); return { value: p.id, name: p.label, group: 'builtin', kind: p.kind, bones: s.bones, props: s.props, air: p.air || 0, tip: p.tip || '' }; }),
+      ...myPoses().map((p) => ({ value: Figure.MY + p.key, key: p.key, name: p.name, group: 'my', bones: p.bones, props: p.props || [], tip: '' })),
       ...vpds().map((v) => ({ value: 'vpd:' + v.key, name: v.name, group: 'vpd', bones: null, tip: 'PMX・PMD のモデルだけで使える VPD' })),
     ];
   }
@@ -304,7 +304,7 @@ const FigureLib = (() => {
   function poseOptions() {
     const vs = vpds();
     const my = myPoses();
-    return Figure.POSES.map((p) => `<option value="${p.id}">${esc(p.label)}</option>`).join('')
+    return Figure.KINDS.map((k) => `<optgroup label="${esc(k.label)}">${Figure.POSES.filter((p) => p.kind === k.id).map((p) => `<option value="${p.id}">${esc(p.label)}</option>`).join('')}</optgroup>`).join('')
       + (my.length ? `<optgroup label="自分のポーズ">${my.map((p) => `<option value="${Figure.MY}${esc(p.key)}">${esc(p.name)}</option>`).join('')}</optgroup>` : '')
       + (vs.length ? `<optgroup label="読み込んだポーズ（VPD）">${vs.map((v) => `<option value="vpd:${esc(v.key)}">${esc(v.name)}</option>`).join('')}</optgroup>` : '')
       + '<option value="__addvpd">＋ ポーズのファイル（VPD・VRMA）を読み込む…</option>';

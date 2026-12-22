@@ -6,7 +6,7 @@
 // ポーズ・角度の決め方・操作方法・画質の決まりは figure.js（Figure）にある。ここは表示と操作だけ。
 import * as THREE from './vendor/three/three.module.min.js';
 import { GLTFLoader } from './vendor/three/GLTFLoader.js';
-import { VRMLoaderPlugin, VRMUtils, MToonMaterial } from './vendor/three/three-vrm.module.min.js';
+import { VRMLoaderPlugin, VRMUtils, MToonMaterial, VRMSpringBoneCollider, VRMSpringBoneColliderShapePlane, VRMSpringBoneColliderShapeCapsule } from './vendor/three/three-vrm.module.min.js';
 import { MMDLoader } from './vendor/three/MMDLoader.js';
 import { MMDAnimationHelper } from './vendor/three/MMDAnimationHelper.js';
 import { MMDParser } from './vendor/three/mmdparser.module.js';
@@ -18,6 +18,9 @@ import { Pass } from './vendor/three/Pass.js';
 import { GTAOPass } from './vendor/three/GTAOPass.js';
 import { OutputPass } from './vendor/three/OutputPass.js';
 import { createAnimeShade, KIND } from './anime-shade.js';
+import { createProps } from './figure-props.js';
+import { createDrape } from './figure-cloth.js';
+import { createSway } from './figure-sway.js';
 import { WebGLPathTracer, PathTracingSceneGenerator, GradientEquirectTexture } from './vendor/three/three-gpu-pathtracer.module.js';
 
 // Figure（figure.js）はふつうのスクリプトの const なので、window ではなく名前でそのまま使う
@@ -28,6 +31,7 @@ const RT_MAX_SAMPLES = 400; // レイトレーシングはここまで重ねた�
 // ---------- 読み込み（表示どうしで共有） ----------
 // どの形式のモデルも「リグ」にそろえて扱う：
 //   root（場面に置くもの）・bone(VRM のボーン名) → 実際のボーン・pose(ボーン名 → [x,y,z]度)・poseVpd(VPD)・info
+//   sway（髪・スカートなど、揺れもののボーン）・hang(…)（揺れものを、今のポーズで落ち着く形にする。できないモデルは null）
 const gltfLoader = new GLTFLoader();
 gltfLoader.register((parser) => new VRMLoaderPlugin(parser));
 const mmdLoader = new MMDLoader();
@@ -59,30 +63,127 @@ async function vrmRig(url, info) {
   if (!vrm) throw new Error('VRM として読めませんでした');
   VRMUtils.removeUnnecessaryVertices(gltf.scene);
   VRMUtils.combineSkeletons(gltf.scene);
-  if (vrm.meta && vrm.meta.metaVersion === '0') VRMUtils.rotateVRM0(vrm);
-  // 揺れもの（髪・スカート）は止めておく（ポーズが決まったまま動かないように）
-  if (vrm.springBoneManager) vrm.springBoneManager.reset();
+  // VRM 0.x は後ろ（−Z）を向いて作られているので、半回転させる。ボーンの軸も逆向きなので、ポーズの x と z の符号を変えて当てる
+  const turned = !!vrm.meta && vrm.meta.metaVersion === '0';
+  if (turned) VRMUtils.rotateVRM0(vrm);
   const h = vrm.humanoid;
+  // スカートの布の形まで計算するのは、確かめてある同梱のモデルだけ（作りの違うモデルでは、かえって崩れることがある）
+  const hanger = vrm.springBoneManager && vrm.springBoneManager.joints.size ? vrmHanger(vrm, !!info.bundled) : null;
+  const drape = info.bundled && hanger && hanger.skirts.size ? createDrape(vrm.scene, hanger.skirts, hanger.legs) : null;
+  const poseTo = (qs, t = 1) => { // t：0＝T ポーズ 〜 1＝そのポーズ
+    h.resetNormalizedPose();
+    for (const [name, q] of Object.entries(qs)) {
+      const node = h.getNormalizedBoneNode(name);
+      if (node) node.quaternion.identity().slerp(q, t);
+    }
+    h.update(); // 正規化したボーン → 実際のボーン（揺れものは動かさない）
+  };
+  const turnsOf = (bones) => {
+    const qs = foldBones(bones, (n) => !!h.getNormalizedBoneNode(n));
+    if (turned) for (const q of Object.values(qs)) q.set(-q.x, q.y, -q.z, q.w);
+    return qs;
+  };
   return {
     kind: 'vrm',
     root: vrm.scene,
     info: { ...info, meta: vrmMeta(vrm.meta) },
     bone: (name) => h.getRawBoneNode(name),
     has: (name) => !!h.getNormalizedBoneNode(name),
-    // ポーズの回転を書く向き（正規化したボーンの親）。VRM 0.x は 180° 回してあるので、世界の向きと違う
-    frame: () => (h.normalizedHumanBonesRoot ? h.normalizedHumanBonesRoot.getWorldQuaternion(new THREE.Quaternion()) : new THREE.Quaternion()),
-    pose(bones) {
-      h.resetNormalizedPose();
-      const qs = foldBones(bones, (n) => !!h.getNormalizedBoneNode(n));
-      for (const [name, q] of Object.entries(qs)) {
-        const node = h.getNormalizedBoneNode(name);
-        if (node) node.quaternion.copy(q);
+    pose(bones) { poseTo(turnsOf(bones)); },
+    sway: hanger ? hanger.bones : new Set(),
+    /**
+     * 揺れものを、このポーズで落ち着く形にする。pose() の後、床の高さを合わせてから呼ぶ。
+     *   seat：椅子の座面 { y, x0, x1, z0, z1 }（座らないときは null）。live：ドラッグの途中（今の形から少しだけ進める）
+     */
+    hang: hanger && ((bones, { seat = null, live = false } = {}) => {
+      const seatY = seat && seat.y;
+      if (live) {
+        hanger.step(4, seatY);
+        if (drape) { vrm.scene.updateMatrixWorld(true); drape.follow({ floor: 0, seat }); drape.settle({ seat }, 4); }
+        return;
       }
-      h.update(); // 正規化したボーン → 実際のボーン（揺れものは動かさない）
-    },
+      const qs = turnsOf(bones), N = 26;
+      poseTo(qs, 0);
+      hanger.reset();
+      if (drape) { vrm.scene.updateMatrixWorld(true); drape.begin(); }
+      // T ポーズから少しずつ動かす（いきなり変えると、スカートが脚を通り抜けてしまう）
+      for (let i = 1; i <= N; i++) {
+        const t = i / N;
+        poseTo(qs, t * t * (3 - 2 * t));
+        hanger.step(1, t > 0.7 ? seatY : null, t > 0.7);
+        if (drape) { vrm.scene.updateMatrixWorld(true); drape.follow(t > 0.7 ? { floor: 0, seat } : {}); }
+      }
+      hanger.step(22, seatY);
+      if (drape) { vrm.scene.updateMatrixWorld(true); drape.settle({ seat }); }
+    }),
+    cloth: drape ? drape.meshes : new Set(),
     poseVpd: null,
     dispose() { VRMUtils.deepDispose(vrm.scene); },
   };
+}
+
+/**
+ * VRM の揺れもの（髪・スカートなど）の落ち着く形を求める。動かし続けはしない（絵を描くお手本なので、止まっている方がよい）。
+ * 作者が決めた硬さと当たりはそのまま使い、次の3つを足す：
+ *   ・体が傾いたときだけ、その分の重力をかける（まっすぐ立っているときは、作者が作った形のまま）
+ *   ・スカートは、作者が作った形より太ももに近づかない（座ったときに、太ももが布を突き抜けないように）
+ *   ・床と、椅子の座面より下へは行かない
+ * cloth：スカートは figure-cloth.js で布として計算するので、揺れものとしては動かさない
+ */
+function vrmHanger(vrm, cloth = false) {
+  const springs = vrm.springBoneManager;
+  const bone = (n) => vrm.humanoid.getRawBoneNode(n);
+  const under = (o, top) => { for (; o && top; o = o.parent) if (o === top) return true; return false; };
+  const posOf = (o) => o.getWorldPosition(new THREE.Vector3());
+  const collider = (shape, parent) => { const c = new VRMSpringBoneCollider(shape); parent.add(c); return c; };
+  const plane = () => { const c = collider(new VRMSpringBoneColliderShapePlane({ normal: new THREE.Vector3(0, 1, 0) }), vrm.scene); c.position.y = -100; return c; };
+  const ground = plane(), seat = plane();
+  const legs = ['left', 'right'].map((s) => [bone(`${s}UpperLeg`), bone(`${s}LowerLeg`)]).filter(([u, l]) => u && l);
+  const hips = bone('hips'), spine = bone('spine');
+  const bones = new Set(), skirts = new Set();
+  const list = [];
+  vrm.scene.updateMatrixWorld(true);
+  for (const j of springs.joints) {
+    j.bone.traverse((o) => bones.add(o));
+    // スカート：腰か太ももから下がっているもの（すねから下がるものは除く）
+    const own = legs.findIndex(([u]) => under(j.bone, u));
+    const skirt = !legs.some(([, l]) => under(j.bone, l)) && (own >= 0 || (under(j.bone, hips) && !under(j.bone, spine)));
+    if (skirt) skirts.add(j.bone);
+    if (skirt && cloth) continue;
+    const keep = [];
+    if (skirt) {
+      const tail = j.child ? posOf(j.child) : j.bone.localToWorld(j.initialLocalChildPosition.clone());
+      legs.forEach(([u, l], i) => {
+        if (own >= 0 && own !== i) return;
+        const line = new THREE.Line3(posOf(u), posOf(l));
+        const d = line.closestPointToPoint(tail, true, new THREE.Vector3()).distanceTo(tail);
+        const r = own >= 0 ? d * 0.98 : Math.min(d * 0.95, line.distance() * 0.32);
+        keep.push(collider(new VRMSpringBoneColliderShapeCapsule({ tail: u.worldToLocal(posOf(l)), radius: Math.max(0.005, r - j.settings.hitRadius) }), u));
+      });
+    }
+    j.colliderGroups = [{ colliders: keep, name: 'leg' }, ...j.colliderGroups, { colliders: [ground, seat], name: 'floor' }];
+    j.settings.dragForce = 0.55; // 早く落ち着くように
+    // 親の向きが T ポーズからどれだけ変わったかを見るため、元の向きを覚える
+    const soft = /bust|breast|mune|胸|乳/i.test(j.bone.name) ? 0 : skirt ? 0.6 : 0.8;
+    list.push({ j, rest: j.bone.parent.getWorldQuaternion(new THREE.Quaternion()).invert(), soft });
+  }
+  if (cloth) for (const j of [...springs.joints]) if (skirts.has(j.bone)) springs.deleteJoint(j);
+  const DOWN = new THREE.Vector3(0, -1, 0), q = new THREE.Quaternion(), v = new THREE.Vector3();
+  function step(n, seatY = null, floor = true) {
+    ground.position.y = floor ? 0.004 - vrm.scene.position.y : -100;
+    seat.position.y = seatY === null ? -100 : seatY + 0.004 - vrm.scene.position.y;
+    for (let i = 0; i < n; i++) {
+      for (const { j, rest, soft } of list) {
+        v.copy(DOWN).applyQuaternion(j.bone.parent.getWorldQuaternion(q).multiply(rest)).negate().add(DOWN); // 今の「下」と、T ポーズのときの「下」の差
+        const l = v.length();
+        j.settings.gravityPower = l * soft * j.settings.stiffness;
+        if (l > 1e-4) j.settings.gravityDir.copy(v).divideScalar(l);
+      }
+      springs.update(1 / 45);
+    }
+  }
+  springs.reset();
+  return { bones, skirts, legs, step, reset: () => springs.reset() };
 }
 
 /** VRM の利用条件（0.x と 1.0 の書き方の違いをそろえる） */
@@ -208,30 +309,59 @@ async function mmdRig(path, kind, textures, info) {
     return q;
   };
   mesh.skeleton.bones.forEach(wOf);
+  // 揺れもの：物理で動く剛体が付いたボーンと、その先
+  const sway = new Set();
+  for (const r of data.rigidBodies || []) {
+    const b = r.type !== 0 && mesh.skeleton.bones[r.boneIndex];
+    if (b) b.traverse((o) => sway.add(o));
+  }
+  const limbs = new Set(Object.values(map).filter(Boolean));
+  for (const b of limbs) sway.delete(b); // 体の骨は、物理が付いていても体のうち
+  root.updateMatrixWorld(true);
+  const hanger = createSway(mesh, map);
+  const poseTo = (bones, t = 1) => { // t：0＝T ポーズ 〜 1＝そのポーズ
+    const Q = new Map();
+    for (const [name, q] of Object.entries(foldBones(bones, (n) => !!map[n]))) {
+      if (!map[name]) continue;
+      if (t < 1) q.slerp(new THREE.Quaternion(), 1 - t);
+      Q.set(map[name], flip ? flip.clone().multiply(q).multiply(flip.clone().invert()) : q);
+    }
+    // ボーンごとの回転 = 親の T ポーズの向き⁻¹ × ポーズの回転 × 自分の T ポーズの向き
+    const list = [];
+    for (const b of mesh.skeleton.bones) {
+      const wp = wOf(b.parent);
+      const q = wp.clone().invert().multiply(Q.get(b) || new THREE.Quaternion()).multiply(wOf(b));
+      if (Math.abs(q.w) < 0.999999) list.push({ name: b.name, translation: [0, 0, 0], quaternion: q.toArray() });
+    }
+    mmdHelper.pose(mesh, { bones: list }, { resetPose: true, ik: false, grant: true });
+  };
 
   return {
     kind,
     root,
+    sway,
+    /** 揺れものを、このポーズで落ち着く形にする（VRM の hang と同じ使い方） */
+    hang: hanger && ((bones, { seat = null, live = false } = {}) => {
+      if (live) {
+        hanger.begin(true);
+        hanger.step(3, { floor: 0, seat });
+        return;
+      }
+      const N = 24;
+      poseTo(bones, 0);
+      hanger.begin(false);
+      for (let i = 1; i <= N; i++) { // T ポーズから少しずつ動かす
+        const t = i / N;
+        poseTo(bones, t * t * (3 - 2 * t));
+        hanger.begin(true);
+        hanger.step(1, t > 0.7 ? { floor: 0, seat } : {});
+      }
+      hanger.step(24, { floor: 0, seat });
+    }),
     info: { ...info, comment: (data.metadata.comment || '').trim(), modelName: data.metadata.modelName || '', missing },
     bone: (name) => map[name] || null,
     has: (name) => !!map[name],
-    frame: () => new THREE.Quaternion(), // ポーズの回転は世界の向きで書いてある（向きの反転は pose の中で直す）
-    pose(bones) {
-      const qs = foldBones(bones, (n) => !!map[n]);
-      const Q = new Map();
-      for (const [name, q] of Object.entries(qs)) {
-        if (!map[name]) continue;
-        Q.set(map[name], flip ? flip.clone().multiply(q).multiply(flip.clone().invert()) : q);
-      }
-      // ボーンごとの回転 = 親の T ポーズの向き⁻¹ × ポーズの回転 × 自分の T ポーズの向き
-      const list = [];
-      for (const b of mesh.skeleton.bones) {
-        const wp = wOf(b.parent);
-        const q = wp.clone().invert().multiply(Q.get(b) || new THREE.Quaternion()).multiply(wOf(b));
-        if (Math.abs(q.w) < 0.999999) list.push({ name: b.name, translation: [0, 0, 0], quaternion: q.toArray() });
-      }
-      mmdHelper.pose(mesh, { bones: list }, { resetPose: true, ik: false, grant: true });
-    },
+    pose(bones) { poseTo(bones); },
     poseVpd(vpd) {
       mmdHelper.pose(mesh, vpd, { resetPose: true, ik: true, grant: true });
     },
@@ -286,19 +416,9 @@ export function createFigureView({ canvas, statusEl = null }) {
   ring.position.y = 0.001;
   scene.add(ring);
 
-  // 椅子（座るポーズのときだけ）
-  const seat = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.04, 0.4), new THREE.MeshStandardMaterial({ color: 0xb9a88f, roughness: 0.7 }));
-  seat.castShadow = true; seat.receiveShadow = true;
-  const seatLegs = new THREE.Group();
-  for (const [x, z] of [[-0.18, -0.17], [0.18, -0.17], [-0.18, 0.17], [0.18, 0.17]]) {
-    const leg = new THREE.Mesh(new THREE.BoxGeometry(0.03, 1, 0.03), seat.material);
-    leg.position.set(x, -0.5, z);
-    leg.castShadow = true;
-    seatLegs.add(leg);
-  }
-  seat.add(seatLegs);
-  seat.visible = false;
-  scene.add(seat);
+  // 椅子・本・傘など、ポーズと一緒に出す小物（figure-props.js）
+  const things = createProps();
+  scene.add(things.root);
 
   const shade = createAnimeShade(renderer); // アニメ調の色の計算と仕上げ（anime-shade.js）
 
@@ -306,6 +426,9 @@ export function createFigureView({ canvas, statusEl = null }) {
   const V = {
     rig: null, model: '', loading: null,
     pose: 'stand', bones: null, vpd: null,
+    skel: null, // このモデルの T ポーズでの骨の位置（組み込みのポーズを、体に合わせて解くのに使う）
+    recipe: { jitter: 0, seed: 1 }, shift: [0, 0],
+    props: [], // 今のポーズの小物（腰から見た位置）
     lens: 50, light: -40, lightHeight: 45,
     look: 'color', structure: false, visible: true, outline: true,
     quality: 'fast', controls: 'standard',
@@ -358,10 +481,11 @@ export function createFigureView({ canvas, statusEl = null }) {
       scene.add(rig.root);
       restHead();
       V.framed = false; // 新しいモデルは全身が入るように合わせ直す
+      V.skel = measureSkeleton();
       measureTips();
       if (E.on) { if (!rig.has(E.sel)) E.sel = ''; buildMarks(); }
       if (V.vpd && rig.poseVpd) applyVpd(V.vpd);
-      else applyPose(V.pose, V.bones);
+      else applyPose(V.pose, Figure.POSE[V.pose] ? null : V.bones, V.props); // 組み込みのポーズは、新しい体に合わせて解き直す
       applyLook();
       setStatus('');
       return rig.info;
@@ -374,21 +498,58 @@ export function createFigureView({ canvas, statusEl = null }) {
   }
 
   // ---------- ポーズ ----------
-  // id は組み込みのポーズ・自分のポーズ（'my:…'）・作っている途中（'edit'）
-  function applyPose(id, bones, follow = true) {
+  /** 同じ種からは、いつも同じ並びの乱数（モデルを替えて解き直しても、同じ形になるように） */
+  const seeded = (n) => () => {
+    n = (n + 0x6d2b79f5) | 0;
+    let t = Math.imul(n ^ (n >>> 15), 1 | n);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  /** T ポーズでの骨の位置（床が y = 0） */
+  function measureSkeleton() {
+    const root = V.rig.root;
+    root.position.set(0, 0, 0);
+    V.rig.pose({});
+    root.updateMatrixWorld(true);
+    const floorY = bodyBox(root).min.y;
+    const out = {};
+    for (const n of Figure.BODY_BONES) {
+      if (!V.rig.has(n)) continue;
+      const p = bonePos(n);
+      out[n] = [p.x, p.y - floorY, p.z];
+    }
+    return out;
+  }
+
+  // id は組み込みのポーズ・自分のポーズ（'my:…'）・作っている途中（'edit'）。bones を渡さなければ、組み込みのポーズを今のモデルに合わせて解く
+  function applyPose(id, bones, props) {
     const known = Figure.POSE[id] || (bones && (id === 'edit' || String(id).startsWith(Figure.MY)));
     V.pose = known ? id : 'stand';
-    V.bones = bones || Figure.boneRotations(Figure.POSE[V.pose]);
+    if (!bones) {
+      const r = Figure.solvePose(Figure.POSE[V.pose], { skel: V.skel || undefined, jitter: V.recipe.jitter, rng: seeded(V.recipe.seed) });
+      V.bones = r.bones;
+      V.props = r.props;
+      V.shift = V.skel ? [-(V.skel.hips[0] + r.support[0]), -(V.skel.hips[2] + r.support[1])] : [0, 0]; // 重心の真下を、床の円の真ん中に
+    } else {
+      V.bones = bones;
+      if (props) { // 渡されなければ、今の小物と立つ場所のまま
+        const same = (k) => Math.abs(k / (V.skel ? PoseSolve.bodyOf(V.skel).kLeg : 1) - 1) < 0.01;
+        V.props = props.map((p) => ({ ...p, set: p.kind === 'chair' && same(p.scale) })); // set：座面の高さが決まっている椅子（体の大きさが違うときは決め直す）
+        V.shift = [0, 0];
+      }
+    }
     V.vpd = null;
     if (!V.rig) return;
-    V.rig.root.position.set(0, 0, 0);
+    V.rig.root.position.set(V.shift[0], 0, V.shift[1]);
     V.rig.pose(V.bones);
-    settle(Figure.POSE[V.pose] || {}, follow);
+    settle(Figure.POSE[V.pose] || {});
   }
 
   /** VPD のポーズ（PMX・PMD のモデルだけ） */
   function applyVpd(vpd) {
     V.vpd = vpd;
+    V.shift = [0, 0];
+    V.props = [];
     if (!V.rig || !V.rig.poseVpd) return false;
     V.rig.root.position.set(0, 0, 0);
     V.rig.poseVpd(vpd);
@@ -396,20 +557,33 @@ export function createFigureView({ canvas, statusEl = null }) {
     return true;
   }
 
-  /** 床に足（座るポーズなら腰）を着けて、表示の範囲と骨組みを合わせる */
-  function settle(pose, follow = true) {
+  /** 床に足（座るポーズなら腰）を着けて、揺れもの・小物・表示の範囲・骨組みを合わせる。live はドラッグの途中 */
+  function settle(pose, follow = true, live = false) {
     const root = V.rig.root;
     root.updateMatrixWorld(true);
-    const box = skinnedBox(root);
+    const box = bodyBox(root);
+    const chair = V.props.find((p) => p.kind === 'chair');
     let lift = -box.min.y;
-    if (pose.air) lift += 0.28;
+    if (pose.air) lift += pose.air * 0.01;
+    if (chair && chair.set) lift = Math.max(lift, (chair.size[1] * chair.scale) / 100 - thighHeight()); // 足を上げても、椅子に座ったまま
     root.position.y = lift;
     root.updateMatrixWorld(true);
-    root.traverse((o) => { if (o.isSkinnedMesh) o.computeBoundingSphere(); }); // ダブルクリックで当たりを取るため
+    box.translate(new THREE.Vector3(0, lift, 0));
+    if (chair && !chair.set) { // 椅子の高さは、ももの裏に合わせる
+      chair.size = [chair.size[0], (thighHeight() * 100) / chair.scale, chair.size[2]];
+      chair.set = true;
+    }
+    if (V.rig.hang && !V.vpd) {
+      V.rig.hang(V.bones, { seat: chair ? seatBox(chair) : null, live });
+      root.updateMatrixWorld(true);
+    }
+    const p = new THREE.Vector3();
+    for (const b of V.rig.sway) box.expandByPoint(b.getWorldPosition(p)); // 長い髪やスカートの先も入れる
+    placeThings();
+    for (const o of things.meshes) box.expandByObject(o);
     const prevCenter = V.center.clone();
-    V.box.copy(box).translate(new THREE.Vector3(0, lift, 0));
+    V.box.copy(box);
     V.box.getCenter(V.center);
-    placeSeat(pose);
     updateStructure();
     E.dirty = true;
     if (!V.framed) frameAll();
@@ -424,13 +598,39 @@ export function createFigureView({ canvas, statusEl = null }) {
     V.dirty = true;
   }
 
-  /** スキンを適用した後の形の箱（SkinnedMesh の境界を計算し直す） */
-  function skinnedBox(root) {
-    const box = new THREE.Box3();
+  /** 揺れもの（髪・スカートなど）の頂点の印。床の高さを決めるときは、これを除いて測る */
+  const swayMasks = new WeakMap();
+  function swayMask(o) {
+    if (swayMasks.has(o)) return swayMasks.get(o);
+    let mask = null;
+    const { skinIndex: si, skinWeight: sw } = o.geometry.attributes;
+    if (V.rig.cloth && V.rig.cloth.has(o)) { swayMasks.set(o, (mask = new Uint8Array(si.count).fill(1))); return mask; } // 形を計算する布は、まるごと除く
+    const on = o.skeleton.bones.map((b) => V.rig.sway.has(b));
+    if (si && sw && on.some(Boolean)) {
+      mask = new Uint8Array(si.count);
+      for (let i = 0; i < si.count; i++) {
+        let w = 0;
+        for (let k = 0; k < 4; k++) if (on[si.getComponent(i, k)]) w += sw.getComponent(i, k);
+        if (w > 0.4) mask[i] = 1;
+      }
+    }
+    swayMasks.set(o, mask);
+    return mask;
+  }
+  /** 今のポーズの体の箱（揺れものは入れない）。クリックの当たりを取るための球も合わせる */
+  function bodyBox(root) {
+    const box = new THREE.Box3(), one = new THREE.Box3(), v = new THREE.Vector3();
     root.traverse((o) => {
       if (o.isSkinnedMesh) {
-        o.computeBoundingBox();
-        box.union(o.boundingBox.clone().applyMatrix4(o.matrixWorld));
+        const mask = swayMask(o), n = o.geometry.attributes.position.count;
+        one.makeEmpty();
+        for (let i = 0; i < n; i++) if (!mask || !mask[i]) one.expandByPoint(o.getVertexPosition(i, v));
+        if (one.isEmpty()) one.expandByPoint(o.getVertexPosition(0, v));
+        o.boundingBox = (o.boundingBox || new THREE.Box3()).copy(one);
+        o.boundingSphere = one.getBoundingSphere(o.boundingSphere || new THREE.Sphere());
+        o.boundingSphere.radius *= 1.3; // 揺れものの分のゆとり
+        if (mask && mask.every(Boolean)) return; // 髪だけのメッシュなど
+        box.union(one.applyMatrix4(o.matrixWorld));
       } else if (o.isMesh) {
         box.expandByObject(o);
       }
@@ -464,15 +664,22 @@ export function createFigureView({ canvas, statusEl = null }) {
     shade.setHead(camera, bonePos('head').addScaledVector(up, r * 0.75), up, fwd, r);
   }
 
-  function placeSeat(pose) {
-    seat.visible = !!pose.seat;
-    if (!pose.seat || !V.rig) return;
-    const l = bonePos('leftUpperLeg'), r = bonePos('rightUpperLeg');
+  /** ももの裏の高さ（椅子の座面が来る所） */
+  const thighHeight = () => Math.min(bonePos('leftUpperLeg').y, bonePos('rightUpperLeg').y) - 0.07 * (V.skel ? PoseSolve.bodyOf(V.skel).kLeg : 1);
+  /** 椅子の座面の高さと広がり（世界の座標） */
+  function seatBox(c) {
+    const hips = bonePos('hips'), k = c.scale / 100;
+    const x = hips.x + c.at[0], z = hips.z + c.at[2], w = (c.size[0] * k) / 2, d = (c.size[2] * k) / 2;
+    return { y: c.size[1] * k, x0: x - w, x1: x + w, z0: z - d, z1: z + d };
+  }
+  /** 小物を、今の体に合わせて置く。床に置く物は腰の真下の床から、持つ物は手から */
+  function placeThings() {
     const hips = bonePos('hips');
-    const y = Math.min(l.y, r.y) - 0.085;
-    seat.position.set(hips.x, y - 0.02, hips.z + 0.06);
-    seatLegs.children.forEach((leg) => { leg.scale.y = Math.max(0.05, y - 0.02); leg.position.y = -leg.scale.y / 2; });
-    V.box.expandByPoint(new THREE.Vector3(seat.position.x, 0, seat.position.z + 0.2));
+    const fromHand = (side, at) => bonePos(`${side}Hand`).add(new THREE.Vector3(...at).applyQuaternion(worldQ(`${side}Hand`))).toArray();
+    things.place(!hips ? [] : V.props.filter((p) => !p.hand || bonePos(`${p.hand}Hand`)).map((p) => (p.hand
+      ? { ...p, at: fromHand(p.hand, p.at), q: worldQ(`${p.hand}Hand`).multiply(new THREE.Quaternion(...p.q)).toArray(), to: p.to && fromHand(p.toHand, p.to) }
+      : { ...p, at: [hips.x + p.at[0], p.at[1], hips.z + p.at[2]] })));
+    dressThings();
   }
 
   // ---------- 見せ方（色・粘土・2階調・シルエット） ----------
@@ -735,27 +942,41 @@ export function createFigureView({ canvas, statusEl = null }) {
     c.forEach((mat) => { if (mat.isOutline) mat.visible = V.outline; });
   }
 
+  /** 1つのメッシュ（元の材質は base）を、見せ方 kind の材質に替える */
+  function dress(o, base, kind) {
+    if (savedGroups.has(o)) { o.geometry.groups = savedGroups.get(o).map((g) => ({ ...g })); savedGroups.delete(o); }
+    if (kind === 'color') { o.material = base; return; }
+    const cache = (looks[kind] = looks[kind] || new Map());
+    const conv = (m) => {
+      if (!cache.has(m)) cache.set(m, makeLook(kind, m));
+      return cache.get(m);
+    };
+    o.material = Array.isArray(base) ? base.map(conv) : conv(base);
+    if (kind === 'anime') addAnimeOutlines(o, cache); // VRM の服などは、作者の輪郭線がもう付いている
+  }
+  /** 椅子や小物も、体と同じ見せ方にする */
+  function dressThings() {
+    const kind = lookKey();
+    for (const o of things.meshes) {
+      if (!o.userData.base) o.userData.base = o.material;
+      dress(o, o.userData.base, kind);
+    }
+    setAnimeOutlineVisible();
+  }
+
   function applyLook() {
     if (!V.rig) return;
     const kind = lookKey();
     V.rig.root.traverse((o) => {
       if (!o.isMesh || !orig.has(o)) return;
       const base = orig.get(o);
-      if (savedGroups.has(o)) { o.geometry.groups = savedGroups.get(o).map((g) => ({ ...g })); savedGroups.delete(o); }
       // 顔の向き（法線）：アニメの色つきだけ整えたものを使う
       const an = kind === 'anime' ? animeNormals(o, base) : null;
       const keep = normalsKeep.get(o);
       if (keep) o.geometry.setAttribute('normal', an || keep.orig);
-      if (kind === 'color') { o.material = base; return; }
-      const cache = (looks[kind] = looks[kind] || new Map());
-      const conv = (m) => {
-        if (!cache.has(m)) cache.set(m, makeLook(kind, m));
-        return cache.get(m);
-      };
-      o.material = Array.isArray(base) ? base.map(conv) : conv(base);
-      if (kind === 'anime') addAnimeOutlines(o, cache); // VRM の服などは、作者の輪郭線がもう付いている
+      dress(o, base, kind);
     });
-    setAnimeOutlineVisible();
+    dressThings();
     const sil = V.look === 'silhouette';
     floor.visible = !sil;
     ring.visible = !sil && !rtUsable();
@@ -1053,7 +1274,7 @@ export function createFigureView({ canvas, statusEl = null }) {
   const sideOf = (n) => (/^left/.test(n) ? 'left' : /^right/.test(n) ? 'right' : '');
   const editable = () => (V.rig ? Figure.BODY_BONES.filter((n) => V.rig.has(n)) : []);
 
-  /** ポーズの上での骨の向き（腰から順に回転をかけたもの。ポーズを書く向きで） */
+  /** 骨の世界での向き（T ポーズからの回転。腰から順に回転をかけたもの） */
   function worldQ(name) {
     const chain = [];
     for (let n = name; n; n = Figure.BONE_PARENT[n]) chain.unshift(n);
@@ -1133,9 +1354,10 @@ export function createFigureView({ canvas, statusEl = null }) {
       el.addEventListener('pointermove', (e) => { if (E.drag && E.drag.name === n) dragTo(n, e.clientX, e.clientY); });
       const end = () => {
         if (!E.drag) return;
-        if (!E.drag.moved) E.history.pop(); // 動かさなかった
-        else repose(); // 床に着け直す
+        const { moved } = E.drag;
         E.drag = null;
+        if (moved) repose(); // 床に着け直す
+        else E.history.pop();
         emit();
       };
       el.addEventListener('pointerup', end);
@@ -1171,10 +1393,8 @@ export function createFigureView({ canvas, statusEl = null }) {
     const a = end.sub(piv), b = T.clone().sub(piv);
     if (a.lengthSq() < 1e-10 || b.lengthSq() < 1e-10) return;
     const dq = new THREE.Quaternion().setFromUnitVectors(a.normalize(), b.normalize());
-    const F = V.rig.frame();
-    const dqn = F.clone().invert().multiply(dq).multiply(F); // 世界での回転 → ポーズを書く向きでの回転
     const Wp = worldQ(Figure.BONE_PARENT[name]);
-    const q = Wp.clone().invert().multiply(dqn).multiply(Wp).multiply(qOf((V.bones && V.bones[name]) || [0, 0, 0]));
+    const q = Wp.clone().invert().multiply(dq).multiply(Wp).multiply(qOf((V.bones && V.bones[name]) || [0, 0, 0]));
     V.bones = Figure.cleanBones({ ...(V.bones || {}), [name]: degOf(q) });
     V.rig.pose(V.bones);
     V.rig.root.updateMatrixWorld(true);
@@ -1264,26 +1484,29 @@ export function createFigureView({ canvas, statusEl = null }) {
     E.drag.moved = true;
     V.pose = 'edit';
     V.vpd = null;
+    if (V.props.some((p) => p.hand)) placeThings();
     updateStructure();
     rt.scene = true;
     V.dirty = true;
     if (E.cb) E.cb({ selected: E.sel, bones: V.bones, live: true });
   }
 
-  function repose() {
+  /** 直した形を当てる。live（つまみを動かしている間）は揺れものを軽く動かし、手が止まったらきちんと落ち着かせる */
+  function repose(live = false) {
     if (!V.rig) return;
     V.pose = 'edit';
     V.vpd = null;
-    V.rig.root.position.set(0, 0, 0);
+    V.rig.root.position.set(V.shift[0], 0, V.shift[1]);
     V.rig.pose(V.bones);
-    settle({}, false);
+    settle({}, false, live);
+    clearTimeout(E.later);
+    if (live) E.later = setTimeout(() => { if (V.pose === 'edit' && !E.drag) repose(); }, 200);
   }
-  function setBone(name, rot, notify = true) {
+  function setBone(name, rot, live = false) {
     if (!Figure.BONE_PARENT.hasOwnProperty(name)) return;
     V.bones = Figure.cleanBones({ ...(V.bones || {}), [name]: rot });
-    repose();
-    if (notify) emit();
-    else if (E.cb) E.cb({ selected: E.sel, bones: V.bones, live: true });
+    repose(live);
+    emit();
   }
   function select(name) {
     E.sel = V.rig && V.rig.has(name) ? name : '';
@@ -1291,7 +1514,7 @@ export function createFigureView({ canvas, statusEl = null }) {
     emit();
   }
   function checkpoint() {
-    E.history.push(JSON.stringify(V.bones || {}));
+    E.history.push({ bones: V.bones || {}, props: V.props, shift: V.shift }); // どれも、替えるときは新しく作るので、写しは要らない
     if (E.history.length > 60) E.history.shift();
   }
   function emit() { if (E.cb) E.cb({ selected: E.sel, bones: V.bones, canUndo: E.history.length > 0 }); }
@@ -1487,10 +1710,7 @@ export function createFigureView({ canvas, statusEl = null }) {
         add(part, mat);
       }
     });
-    if (seat.visible) {
-      seat.updateMatrixWorld(true);
-      seat.traverse((o) => { if (o.isMesh) add(o.geometry.clone().applyMatrix4(o.matrixWorld), o.material); });
-    }
+    if (things.root.visible) for (const o of things.meshes) add(o.geometry.clone().applyMatrix4(o.matrixWorld), o.material);
   }
 
   function rtSetScene() {
@@ -1583,12 +1803,12 @@ export function createFigureView({ canvas, statusEl = null }) {
   }
 
   /** 奥行きの1枚目に入れないもの（床・目印・関節の印） */
-  const depthHidden = () => scene.children.filter((o) => o.isMesh ? o !== seat : (o.isGroup || o.isLine) && (!V.rig || o !== V.rig.root));
+  const depthHidden = () => scene.children.filter((o) => (o.isMesh || o.isGroup || o.isLine) && o !== things.root && (!V.rig || o !== V.rig.root));
 
   function draw() {
     updateProjection();
     if (V.rig) V.rig.root.visible = V.visible;
-    seat.visible = V.visible && !!(Figure.POSE[V.pose] || {}).seat && !V.vpd;
+    things.root.visible = V.visible;
     if (V.quality === 'fast') {
       scene.environment = null;
       scene.background = null;
@@ -1671,14 +1891,20 @@ export function createFigureView({ canvas, statusEl = null }) {
     get info() { return V.rig ? V.rig.info : null; },
     setPose(id, { jitter = 0 } = {}) {
       const p = Figure.POSE[id] || Figure.POSE.stand;
-      applyPose(p.id, Figure.boneRotations(p, jitter));
+      V.recipe = { jitter, seed: Math.floor(Math.random() * 1e9) };
+      applyPose(p.id, null);
       E.history = [];
       emit();
     },
-    /** 関節の角度（ボーン名 → [x,y,z]度）を当てる。id は自分のポーズなら 'my:…'、作っている途中なら 'edit' */
-    setBones(bones, id = 'edit') { applyPose(id, Figure.cleanBones(bones)); emit(); },
+    /**
+     * 関節の角度（ボーン名 → [x,y,z]度）を当てる。id は自分のポーズなら 'my:…'、作っている途中なら 'edit'。
+     * props は小物（椅子・本など）。省くと、今の小物と立つ場所のまま
+     */
+    setBones(bones, id = 'edit', props) { applyPose(id, Figure.cleanBones(bones), props && Figure.cleanProps(props)); emit(); },
     /** 今の関節の角度（写し） */
     get bones() { return Figure.cleanBones(V.bones || {}); },
+    /** 今の小物（写し） */
+    get props() { return Figure.cleanProps(V.props); },
     // ---- ポーズを作る ----
     setEditing,
     get editing() { return E.on; },
@@ -1691,7 +1917,7 @@ export function createFigureView({ canvas, statusEl = null }) {
     select,
     get selected() { return E.sel; },
     /** 1つの関節の角度を変える（つまみ）。変える前に checkpoint() を呼ぶと、元に戻せる */
-    setBone(name, rot) { setBone(name, rot); },
+    setBone(name, rot) { setBone(name, rot, true); },
     /** 関節を、骨の向きを軸にひねる（度） */
     twist(name, deg) {
       const j = Figure.jointInfo(name);
@@ -1702,9 +1928,9 @@ export function createFigureView({ canvas, statusEl = null }) {
     },
     checkpoint() { checkpoint(); emit(); },
     undo() {
-      const b = E.history.pop();
-      if (b === undefined) return;
-      V.bones = Figure.cleanBones(JSON.parse(b));
+      const h = E.history.pop();
+      if (!h) return;
+      Object.assign(V, h);
       repose();
       emit();
     },

@@ -54,7 +54,7 @@ const Model3DTab = (() => {
   /** 選んであるポーズを当てる（VPD を使えないモデルなら、組み込みのポーズに戻す） */
   async function applyPose(val, loud = true) {
     const my = L.findMyPose(val);
-    if (my) { G().setBones(my.bones, val); return true; }
+    if (my) { G().setBones(my.bones, val, my.props || []); return true; }
     const v = L.findVpd(val);
     if (!v) {
       const id = Figure.POSE[val] ? val : 'stand';
@@ -340,8 +340,8 @@ const Model3DTab = (() => {
   $('#m3d-twist-l').addEventListener('click', () => { G().twist(G().selected, 10); changed(); });
   $('#m3d-twist-r').addEventListener('click', () => { G().twist(G().selected, -10); changed(); });
   $('#m3d-joint-reset').addEventListener('click', () => { G().checkpoint(); G().setBone(G().selected, [0, 0, 0]); changed(); });
-  /** 形をまとめて替える（元に戻せるように、先に今の形を覚える） */
-  const replaceBones = (bones) => { G().checkpoint(); G().setBones(bones, 'edit'); changed(); };
+  /** 形をまとめて替える（元に戻せるように、先に今の形を覚える）。props（小物）を省くと、今の小物のまま */
+  const replaceBones = (bones, props) => { G().checkpoint(); G().setBones(bones, 'edit', props); changed(); };
   $('#m3d-mirror').addEventListener('click', () => {
     const side = (/^(left|right)/.exec(G().selected) || [])[1];
     if (side) replaceBones(Figure.mirrorSide(G().bones, side));
@@ -355,9 +355,9 @@ const Model3DTab = (() => {
     });
   });
   $('#m3d-ik').addEventListener('change', (e) => { P.ik = e.target.checked; save(); G().setIk(P.ik); });
-  $('#m3d-flip').addEventListener('click', () => replaceBones(Figure.mirrorAll(G().bones)));
-  $('#m3d-from-stand').addEventListener('click', () => replaceBones(Figure.boneRotations(Figure.POSE.stand)));
-  $('#m3d-from-t').addEventListener('click', () => replaceBones({}));
+  $('#m3d-flip').addEventListener('click', () => replaceBones(Figure.mirrorAll(G().bones), Figure.mirrorProps(G().props)));
+  $('#m3d-from-stand').addEventListener('click', () => replaceBones(Figure.boneRotations(Figure.POSE.stand), []));
+  $('#m3d-from-t').addEventListener('click', () => replaceBones({}, []));
   $('#m3d-undo').addEventListener('click', () => { G().undo(); changed(); });
   document.addEventListener('keydown', (e) => {
     if (!editing() || !(e.ctrlKey || e.metaKey) || e.key.toLowerCase() !== 'z') return;
@@ -370,7 +370,7 @@ const Model3DTab = (() => {
     const name = $('#m3d-pose-name').value.trim();
     if (!name) { toast('ポーズの名前を入れてください'); $('#m3d-pose-name').focus(); return; }
     let p;
-    try { p = L.saveMyPose(name, G().bones, asNew ? null : editKey); } catch (e) { toast(L.errText(e)); return; }
+    try { p = L.saveMyPose(name, G().bones, asNew ? null : editKey, G().props); } catch (e) { toast(L.errText(e)); return; }
     editKey = p.key;
     unsaved = false;
     P.pose = Figure.MY + p.key;
