@@ -433,6 +433,88 @@ const Demo = (() => {
     return { pts: [...pts.slice(0, i), tip], tip };
   }
   const ease = (u) => 0.5 - 0.5 * Math.cos(Math.PI * u);
+  /** ゆっくり引く線（失敗例）か。長さのわりに時間がかかっているもの */
+  const isSlow = (op) => op.t === 'line' && op.ms > 900 && op.ms / Math.max(1, lenOf(op.pts)) > 5;
+  /** 線の進み方：一気に引く線はすぐ速くなって最後だけ少しゆるむ。ゆっくりの線は、ためらって進んだり止まりかけたりする */
+  const pace = (op, u) => (u <= 0 ? 0 : u >= 1 ? 1 : isSlow(op) ? u + 0.022 * Math.sin(u * TAU * 3) : 0.35 * ease(u) + 0.65 * (1 - (1 - u) ** 1.7));
+
+  /**
+   * 筆圧のある線の形（塗りつぶす輪郭）。入りと抜きが細く、途中は太い。u … 引いたところまでの割合
+   * slow … ためらいながら引く線：抜きが無く、太さもむらになる
+   */
+  function strokeShape(pts, cum, u, w, slow = false) {
+    const L = cum[cum.length - 1];
+    if (L === 0 || u <= 0) return [];
+    const part = partial(pts, cum, u).pts;
+    const tin = Math.min(16, L * 0.16), tout = Math.min(26, L * 0.24);
+    const depth = clamp(L / 110, 0.3, 1); // 短い線は、入り抜きを弱くする（太った木の葉の形にならないように）
+    const press = (s) => {
+      if (slow) return 0.92 + 0.2 * Math.sin(s * 0.33) * Math.sin(s * 0.13 + 1);
+      const a = Math.min(1, s / tin), b = Math.min(1, (L - s) / tout);
+      return 1 + depth * ((0.45 + 0.7 * Math.sin((a * Math.PI) / 2)) * (0.32 + 0.68 * Math.sin((b * Math.PI) / 2)) - 1);
+    };
+    // 長い直線にも途中の点を入れて、太さの変化が出るようにする
+    const P = [];
+    let s = 0;
+    for (let i = 0; i < part.length; i++) {
+      if (i) {
+        const a = part[i - 1], b = part[i], d = Math.hypot(b[0] - a[0], b[1] - a[1]);
+        if (d < 1e-6) continue;
+        const n = Math.max(1, Math.ceil(d / 5));
+        for (let j = 1; j <= n; j++) P.push([a[0] + ((b[0] - a[0]) * j) / n, a[1] + ((b[1] - a[1]) * j) / n, s + (d * j) / n]);
+        s += d;
+      } else P.push([part[0][0], part[0][1], 0]);
+    }
+    if (P.length < 2) return [];
+    const left = [], right = [];
+    for (let i = 0; i < P.length; i++) {
+      const a = P[Math.max(0, i - 1)], b = P[Math.min(P.length - 1, i + 1)];
+      const d = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
+      const h = (w * press(P[i][2])) / 2;
+      const nx = (-(b[1] - a[1]) / d) * h, ny = ((b[0] - a[0]) / d) * h;
+      left.push([P[i][0] + nx, P[i][1] + ny]);
+      right.push([P[i][0] - nx, P[i][1] - ny]);
+    }
+    return left.concat(right.reverse());
+  }
+
+  const FULL = [0, 0, 320, 200];
+  /** 動き1つが図の中で占める範囲 [左, 上, 右, 下]（無ければ null） */
+  function boundsOf(op) {
+    if (op.sty === 'div') return null; // 左右を分ける線
+    if (op.pts) return [Math.min(...op.pts.map((p) => p[0])), Math.min(...op.pts.map((p) => p[1])), Math.max(...op.pts.map((p) => p[0])), Math.max(...op.pts.map((p) => p[1]))];
+    if (op.t === 'dot') return [op.p[0] - op.r, op.p[1] - op.r, op.p[0] + op.r, op.p[1] + op.r];
+    if (op.t !== 'label') return null;
+    const rows = String(op.s).split('\n');
+    const wide = Math.max(...rows.map((r) => [...r].reduce((n, c) => n + (c.charCodeAt(0) < 256 ? 0.6 : 1), 0))) * op.size;
+    const left = op.anchor === 'middle' ? op.x - wide / 2 : op.anchor === 'end' ? op.x - wide : op.x;
+    return [left, op.y - op.size, left + wide, op.y + (rows.length - 1) * op.size * 1.25 + 3];
+  }
+  /**
+   * 手順 n で描くところが大きく見える範囲 [x, y, 幅, 高さ]（縦横の比は図と同じ）。
+   * 前の手順までに描いた文字や図が途中で切れるなら、それも入るまで広げる。あまり寄れないなら全体を返す
+   */
+  function focusOf(sc, n) {
+    const now = sc.steps[n].ops.map(boundsOf).filter(Boolean);
+    const past = sc.steps.slice(0, n).flatMap((s) => s.ops).map(boundsOf).filter(Boolean);
+    if (!now.length) return FULL;
+    const join = (p, q) => [Math.min(p[0], q[0]), Math.min(p[1], q[1]), Math.max(p[2], q[2]), Math.max(p[3], q[3])];
+    const pad = 10;
+    let box = now.reduce(join);
+    for (;;) {
+      const x0 = Math.max(0, box[0] - pad), y0 = Math.max(0, box[1] - pad), x1 = Math.min(320, box[2] + pad), y1 = Math.min(200, box[3] + pad);
+      const w = Math.max(x1 - x0, (y1 - y0) * 1.6, 176);
+      if (w > 285) return FULL;
+      const h = w / 1.6;
+      const v = [clamp((x0 + x1) / 2 - w / 2, 0, 320 - w), clamp((y0 + y1) / 2 - h / 2, 0, 200 - h), w, h];
+      const cut = past.filter((q) => q[2] > v[0] && q[0] < v[0] + w && q[3] > v[1] && q[1] < v[1] + h
+        && (q[0] < v[0] - 1 || q[2] > v[0] + w + 1 || q[1] < v[1] - 1 || q[3] > v[1] + h + 1));
+      const next = cut.reduce(join, box);
+      if (next.every((c, i) => c === box[i])) return v; // 図の外へ伸びる線は、もう広げようがない
+      box = next;
+    }
+  }
+
   /** 素振りのときのペン先（往復、または同じ向きに回る） */
   function ghostTip(op, cum, u) {
     const passes = op.loop ? op.reps : op.reps * 2;
@@ -444,6 +526,8 @@ const Demo = (() => {
   }
   const opStart = (op) => (op.t === 'line' || op.t === 'ghost' ? op.pts[0] : op.t === 'dot' ? op.p : null);
   const opEnd = (op) => (op.t === 'line' ? op.pts[op.pts.length - 1] : op.t === 'ghost' ? (op.loop ? op.pts[op.pts.length - 1] : op.pts[0]) : op.t === 'dot' ? op.p : null);
+  const styOf = (sty) => Object.fromEntries([...STY[sty].matchAll(/([\w-]+)="([^"]*)"/g)].map((m) => [m[1], m[2]]));
+  const TRAIL = 12; // 素振りの残像の数
 
   /**
    * el の中に再生する部品を作る。戻り値 { play, pause, restart, go(k), destroy }
@@ -456,31 +540,44 @@ const Demo = (() => {
       <div class="demo-stage">
         <svg class="demo-svg" viewBox="0 0 320 200" xmlns="${NS}" role="img" font-family="inherit">
           <rect width="320" height="200" fill="#fffdf8"/><g class="d-ink"></g><g class="d-ghost"></g>
+          <g class="d-trail">${`<line stroke="#2f5f9e" stroke-linecap="round" opacity="0"/>`.repeat(TRAIL)}</g>
           <g class="d-pen" opacity="0">
-            <ellipse class="d-shadow" rx="5" ry="2" fill="#2f5f9e" opacity=".25"/>
-            <g class="d-body"><line x1="0" y1="0" x2="16" y2="-26" stroke="#6b6b6b" stroke-width="4.5" stroke-linecap="round"/><line x1="1.6" y1="-2.6" x2="16" y2="-26" stroke="#9a9a9a" stroke-width="2.6" stroke-linecap="round"/><circle r="1.9" fill="#2b2b2b"/></g>
-            <text class="d-float" x="22" y="-14" font-size="9" fill="#2f5f9e">浮かせる</text>
+            <ellipse class="d-shadow" rx="5" ry="2" fill="#2f5f9e"/>
+            <g class="d-body">
+              <path d="M0 0 L2.2 -6.4 L5.9 -4.1 Z" fill="#33363d"/>
+              <path d="M2.2 -6.4 L5.9 -4.1 L20.6 -27.4 Q19.6 -31.4 16.4 -30.2 Z" fill="#4a5160"/>
+              <path d="M2.2 -6.4 L3.6 -5.5 L18 -28.8 L16.4 -30.2 Z" fill="#7d8797"/>
+              <path d="M9.2 -17.4 L12.9 -15 L14.6 -17.7 L10.9 -20.1 Z" fill="#2f5f9e"/>
+            </g>
+            <text class="d-float" x="20" y="-8" font-size="8.5" font-weight="bold" fill="#2f5f9e" stroke="#fffdf8" stroke-width="2.4" paint-order="stroke"></text>
           </g>
         </svg>
         <div class="demo-cap" aria-live="polite"></div>
       </div>
+      <div class="demo-track" title="押したところから見る。なぞると前後に動かせる">${sc.steps.map((s, i) => `<div class="demo-seg" data-demo-seg="${i}" style="flex:${Math.round(s.dur)} 1 0" title="${escT(s.cap)}"><i></i></div>`).join('')}</div>
       <div class="demo-bar">
         <button class="small" data-demo="prev" title="前の手順">◀</button>
         <button class="small demo-play" data-demo="play">一時停止</button>
         <button class="small" data-demo="next" title="次の手順">▶</button>
         <button class="small" data-demo="restart">最初から</button>
         <label class="demo-slow"><input type="checkbox" data-demo="slow"> ゆっくり</label>
+        <label class="demo-slow" title="今の手順だけをくり返して見る"><input type="checkbox" data-demo="again"> 手順をくり返す</label>
       </div>
       <ol class="demo-steps">${sc.steps.map((s, i) => `<li data-demo-step="${i}">${escT(s.cap)}</li>`).join('')}</ol>
     </div>`;
     const svg = el.querySelector('.demo-svg');
     const ink = svg.querySelector('.d-ink'), ghostG = svg.querySelector('.d-ghost');
+    const trail = [...svg.querySelectorAll('.d-trail line')];
     const pen = svg.querySelector('.d-pen'), body = svg.querySelector('.d-body'), shadow = svg.querySelector('.d-shadow'), floatT = svg.querySelector('.d-float');
-    const capEl = el.querySelector('.demo-cap'), playBtn = el.querySelector('.demo-play');
+    const capEl = el.querySelector('.demo-cap'), playBtn = el.querySelector('.demo-play'), track = el.querySelector('.demo-track');
+    const segs = [...el.querySelectorAll('.demo-seg i')];
     const lis = [...el.querySelectorAll('.demo-steps li')];
+    const focus = sc.steps.map((_, i) => focusOf(sc, i));
 
-    let k = 0, t = 0, playing = true, speed = 1, raf = 0, last = 0, holding = 0, dead = false;
+    let k = 0, t = 0, playing = true, speed = 1, raf = 0, last = 0, holding = 0, dead = false, again = false;
     let made = []; // この手順で作った要素（op ごと）
+    let full = []; // 描き終えた要素（もう作り直さない）
+    let view = FULL.slice(), lift = 0, lean = 0, prevTip = null;
     const meas = new Map();
     const cumOf = (op) => {
       if (!meas.has(op)) meas.set(op, measure(op.pts));
@@ -490,19 +587,27 @@ const Demo = (() => {
     function make(op) {
       let node = null;
       if (op.t === 'line') {
-        node = document.createElementNS(NS, 'polyline');
-        node.setAttribute('fill', 'none');
-        node.setAttribute('stroke-linecap', 'round');
-        node.setAttribute('stroke-linejoin', 'round');
-        for (const m of STY[op.sty].matchAll(/([\w-]+)="([^"]*)"/g)) node.setAttribute(m[1], m[2]);
+        const a = styOf(op.sty);
+        // 点線と区切りの線はそのまま、ペンで引く線は筆圧のある形にする
+        const plain = !!a['stroke-dasharray'] || op.sty === 'div' || !op.ms;
+        node = document.createElementNS(NS, plain ? 'polyline' : 'path');
+        if (plain) {
+          node.setAttribute('fill', 'none');
+          node.setAttribute('stroke-linecap', 'round');
+          node.setAttribute('stroke-linejoin', 'round');
+          for (const [n, v] of Object.entries(a)) node.setAttribute(n, v);
+        } else {
+          node.setAttribute('fill', a.stroke);
+          if (a['stroke-opacity']) node.setAttribute('fill-opacity', a['stroke-opacity']);
+          node._w = Number(a['stroke-width']);
+        }
         ink.appendChild(node);
       } else if (op.t === 'ghost') {
         node = document.createElementNS(NS, 'polyline');
         node.setAttribute('fill', 'none');
         node.setAttribute('stroke', '#2f5f9e');
-        node.setAttribute('stroke-width', '1.4');
-        node.setAttribute('stroke-dasharray', '3 4');
-        node.setAttribute('opacity', '.6');
+        node.setAttribute('stroke-width', '1');
+        node.setAttribute('stroke-dasharray', '2 4');
         node.setAttribute('points', ptsAttr(op.pts));
         ghostG.appendChild(node);
       } else if (op.t === 'dot') {
@@ -532,19 +637,28 @@ const Demo = (() => {
     /** op を u（0〜1）まで進めた形にする。ペン先を返す（ペンを使わない op は null） */
     function draw(op, node, u) {
       if (op.t === 'line') {
-        const p = op.ms ? partial(op.pts, cumOf(op), u) : { pts: op.pts, tip: op.pts[op.pts.length - 1] };
-        node.setAttribute('points', ptsAttr(p.pts));
+        const v = op.ms ? pace(op, u) : 1;
+        const p = partial(op.pts, cumOf(op), v);
+        if (node._w) {
+          const shape = strokeShape(op.pts, cumOf(op), v, node._w, isSlow(op));
+          node.setAttribute('d', shape.length ? `M${shape.map((q) => `${q[0].toFixed(2)} ${q[1].toFixed(2)}`).join('L')}Z` : '');
+        } else node.setAttribute('points', ptsAttr(p.pts));
         return op.ms ? p.tip : null;
       }
       if (op.t === 'ghost') {
-        node.setAttribute('opacity', u >= 1 ? '0' : '.6');
+        node.setAttribute('opacity', u >= 1 ? '0' : f(0.55 * Math.min(1, u * 8)));
         return ghostTip(op, cumOf(op), u);
       }
       if (op.t === 'dot') {
-        node.setAttribute('r', f(op.r * Math.min(1, u * 1.6)));
+        // 打った瞬間に少し大きくなって、落ち着く
+        node.setAttribute('r', (op.r * (u >= 1 ? 1 : Math.min(1, u * 2.2) * (1 + 0.6 * Math.sin(Math.PI * u)))).toFixed(2));
         return op.p;
       }
-      if (op.t === 'label') node.setAttribute('opacity', String(Math.min(1, u)));
+      if (op.t === 'label') {
+        const v = ease(Math.min(1, u));
+        node.setAttribute('opacity', v.toFixed(2));
+        node.setAttribute('transform', v >= 1 ? '' : `translate(0,${(5 * (1 - v)).toFixed(2)})`);
+      }
       return null;
     }
     /** 手順 n までをすべて描いた状態にする（手順 n は描かない） */
@@ -552,49 +666,100 @@ const Demo = (() => {
       ink.textContent = '';
       ghostG.textContent = '';
       for (let i = 0; i < n; i++) for (const op of sc.steps[i].ops) { const node = make(op); if (node) draw(op, node, 1); }
-      for (const g of [...ghostG.children]) g.remove();
+      ghostG.textContent = '';
       k = n;
       t = 0;
       made = sc.steps[n].ops.map(() => null);
+      full = sc.steps[n].ops.map(() => false);
       capEl.textContent = sc.steps[n].cap;
-      lis.forEach((li, i) => li.classList.toggle('current', i === n));
-      lis.forEach((li, i) => li.classList.toggle('done', i < n));
+      lis.forEach((li, i) => { li.classList.toggle('current', i === n); li.classList.toggle('done', i < n); });
+      segs.forEach((s, i) => { s.style.width = i < n ? '100%' : '0'; });
     }
-    function penAt(pos, lifted) {
-      if (!pos) { pen.setAttribute('opacity', '0'); return; }
+    /** 描いているところへ、画面をなめらかに寄せる */
+    function moveView(dt) {
+      const to = holding > 0 ? FULL : focus[k];
+      const a = 1 - Math.exp(-dt / 230);
+      if (view.every((v, i) => Math.abs(v - to[i]) < 0.15)) view = to.slice();
+      else view = view.map((v, i) => v + (to[i] - v) * a);
+      const s = view.map((v) => v.toFixed(2)).join(' ');
+      if (svg.getAttribute('viewBox') !== s) svg.setAttribute('viewBox', s);
+    }
+    function penAt(pos, high, dt, text, color) {
+      if (!pos) { pen.setAttribute('opacity', '0'); prevTip = null; return; }
+      const a = 1 - Math.exp(-dt / 70);
+      lift += (high - lift) * a;
+      if (Math.abs(high - lift) < 0.05) lift = high;
+      // 動く向きへ、少しだけ傾く
+      const vx = prevTip && dt > 0 ? (pos[0] - prevTip[0]) / dt : 0;
+      lean += (clamp(vx * 18, -9, 9) - lean) * (1 - Math.exp(-dt / 120));
+      prevTip = pos;
+      const z = Math.max(0.85, view[2] / 320); // 寄っても、ペンは大きくしすぎない
       pen.setAttribute('opacity', '1');
-      pen.setAttribute('transform', `translate(${f(pos[0])},${f(pos[1])})`);
-      body.setAttribute('transform', lifted ? 'translate(4,-9)' : '');
-      body.setAttribute('opacity', lifted ? '.75' : '1');
-      shadow.setAttribute('opacity', lifted ? '.3' : '0');
-      floatT.setAttribute('opacity', lifted ? '1' : '0');
+      pen.setAttribute('transform', `translate(${f(pos[0])},${f(pos[1])}) scale(${z.toFixed(3)})`);
+      body.setAttribute('transform', `translate(${(lift * 0.3).toFixed(2)},${(-lift).toFixed(2)}) rotate(${lean.toFixed(1)})`);
+      shadow.setAttribute('opacity', (lift > 0.5 ? 0.12 + 0.2 * Math.min(1, lift / 10) : 0).toFixed(2));
+      shadow.setAttribute('rx', (2.5 + lift * 0.28).toFixed(2));
+      shadow.setAttribute('ry', (1 + lift * 0.11).toFixed(2));
+      if (floatT.textContent !== text) floatT.textContent = text;
+      floatT.setAttribute('fill', color);
+      // 右の端では、文字を左に出す
+      const right = pos[0] > view[0] + view[2] * 0.66;
+      floatT.setAttribute('text-anchor', right ? 'end' : 'start');
+      floatT.setAttribute('x', right ? '-8' : '20');
     }
-    function frame() {
+    /** 素振りの残像：少し前のペン先をつないで、だんだん薄くする */
+    function drawTrail(op, at) {
+      let prev = null;
+      trail.forEach((ln, i) => {
+        if (!op) { ln.setAttribute('opacity', '0'); return; }
+        const pt = (j) => ghostTip(op, cumOf(op), Math.max(0, (at - j * 16) / op.ms));
+        const a = prev || pt(i), b = pt(i + 1);
+        prev = b;
+        const v = 1 - i / TRAIL;
+        ln.setAttribute('x1', f(a[0])); ln.setAttribute('y1', f(a[1])); ln.setAttribute('x2', f(b[0])); ln.setAttribute('y2', f(b[1]));
+        ln.setAttribute('stroke-width', (2.6 * v).toFixed(2));
+        ln.setAttribute('opacity', (0.42 * v * v).toFixed(2));
+      });
+    }
+    function frame(dt) {
       const ops = sc.steps[k].ops;
-      let tip = null, lifted = false, prevEnd = null, nextOp = null, prevT = 0;
+      let tip = null, high = 0, prevEnd = null, nextOp = null, prevT = 0, now = null, text = '', color = COLORS.acc;
       ops.forEach((op, i) => {
         if (t < op.start) {
           if (!nextOp && op.ms && opStart(op)) nextOp = op;
           return;
         }
-        if (!made[i]) made[i] = make(op) || true;
         const u = op.ms ? (t - op.start) / op.ms : 1;
-        const node = made[i] === true ? null : made[i];
-        const p = node ? draw(op, node, Math.min(1, u)) : null;
-        if (u < 1 && p) { tip = p; lifted = op.t === 'ghost'; }
-        if (u >= 1 && opEnd(op) && op.ms) { prevEnd = opEnd(op); prevT = op.start + op.ms; }
+        if (!full[i]) {
+          if (!made[i]) made[i] = make(op) || true;
+          const p = made[i] === true ? null : draw(op, made[i], Math.min(1, u));
+          full[i] = u >= 1;
+          if (u < 1 && p) { tip = p; now = op; }
+        }
+        if (u >= 1 && op.ms && opEnd(op)) { prevEnd = opEnd(op); prevT = op.start + op.ms; }
       });
+      if (now && now.t === 'ghost') {
+        high = 11;
+        const pass = Math.floor(((t - now.start) / now.ms) * now.reps + 1e-6) + 1;
+        text = `浮かせて素振り ${Math.min(now.reps, pass)}回目`;
+      } else if (now && now.t === 'line') {
+        if (isSlow(now)) { text = 'ゆっくり…'; color = COLORS.bad; } else {
+          const i = ops.indexOf(now);
+          if (i > 0 && ops[i - 1].t === 'ghost') text = '一気に';
+        }
+      }
+      drawTrail(now && now.t === 'ghost' ? now : null, now ? t - now.start : 0);
       if (!tip && prevEnd) {
         // 次の線の始まりへ、ペンを浮かせて移す
         if (nextOp) {
-          const span = Math.max(1, nextOp.start - prevT);
-          const a = Math.min(1, (t - prevT) / span);
+          const a = Math.min(1, (t - prevT) / Math.max(1, nextOp.start - prevT));
           const to = opStart(nextOp);
           tip = [prevEnd[0] + (to[0] - prevEnd[0]) * ease(a), prevEnd[1] + (to[1] - prevEnd[1]) * ease(a)];
-          lifted = Math.hypot(to[0] - prevEnd[0], to[1] - prevEnd[1]) > 3;
-        } else tip = prevEnd;
+          high = Math.hypot(to[0] - prevEnd[0], to[1] - prevEnd[1]) > 3 ? 8 : nextOp.t === 'ghost' ? 6 : 0;
+        } else { tip = prevEnd; high = 8; }
       }
-      penAt(tip, lifted);
+      penAt(tip, high, dt, text, color);
+      segs[k].style.width = `${Math.min(100, (t / sc.steps[k].dur) * 100).toFixed(1)}%`;
     }
     function tick(now) {
       if (dead) return;
@@ -606,17 +771,19 @@ const Demo = (() => {
       if (playing) {
         if (holding > 0) {
           holding -= dt * speed;
-          if (holding <= 0) setStep(0);
+          if (holding <= 0) { holding = 0; setStep(0); }
         } else {
           t += dt * speed;
           if (t >= sc.steps[k].dur) {
-            if (k < sc.steps.length - 1) setStep(k + 1);
+            if (again) setStep(k);
+            else if (k < sc.steps.length - 1) setStep(k + 1);
             else if (loop) { t = sc.steps[k].dur; holding = END_HOLD; }
             else { playing = false; playBtn.textContent = '再生'; }
           }
         }
       }
-      frame();
+      moveView(dt);
+      frame(dt);
       raf = requestAnimationFrame(tick);
     }
     function play() { playing = true; playBtn.textContent = '一時停止'; }
@@ -626,18 +793,23 @@ const Demo = (() => {
       setStep(Math.max(0, Math.min(sc.steps.length - 1, n)));
       play();
     }
+    /** 手順 n の、割合 u のところを出す（進み具合の棒をなぞったとき） */
+    function seek(n, u) {
+      holding = 0;
+      setStep(n);
+      t = clamp(u, 0, 1) * sc.steps[n].dur;
+    }
     /** 最後の手順まで描き終えた形で止める */
     function end() {
-      holding = 0;
-      setStep(sc.steps.length - 1);
-      t = sc.steps[k].dur;
+      seek(sc.steps.length - 1, 1);
       pause();
     }
     function destroy() {
       dead = true;
       cancelAnimationFrame(raf);
     }
-    el.querySelector('.demo').addEventListener('click', (ev) => {
+    const root = el.querySelector('.demo');
+    root.addEventListener('click', (ev) => {
       const b = ev.target.closest('[data-demo], [data-demo-step]');
       if (!b) return;
       ev.stopPropagation();
@@ -647,14 +819,37 @@ const Demo = (() => {
       else if (a === 'prev') go(holding > 0 ? k : t < 600 ? k - 1 : k);
       else if (a === 'next') go(k + 1);
       else if (a === 'restart') go(0);
-      else if (a === 'slow') speed = b.checked ? 0.5 : 1;
+      else if (a === 'slow') speed = b.checked ? 0.4 : 1;
+      else if (a === 'again') { again = b.checked; if (again && holding > 0) go(k); }
     });
+    // 進み具合の棒：押す・なぞる（なぞっている間は止めて、離したら元の状態に戻す）
+    let dragWas = null;
+    const seekAt = (x) => {
+      const list = [...track.children];
+      for (let i = 0; i < list.length; i++) {
+        const r = list[i].getBoundingClientRect();
+        if (x <= r.right || i === list.length - 1) { seek(i, (x - r.left) / Math.max(1, r.width)); return; }
+      }
+    };
+    track.addEventListener('pointerdown', (ev) => {
+      if (ev.button) return;
+      ev.preventDefault();
+      dragWas = playing;
+      pause();
+      track.setPointerCapture(ev.pointerId);
+      seekAt(ev.clientX);
+    });
+    track.addEventListener('pointermove', (ev) => { if (dragWas !== null) seekAt(ev.clientX); });
+    const drop = () => { if (dragWas) play(); dragWas = null; };
+    track.addEventListener('pointerup', drop);
+    track.addEventListener('pointercancel', drop);
     setStep(0);
+    view = focus[0].slice();
     raf = requestAnimationFrame(tick);
-    return { play, pause, restart: () => go(0), go, end, destroy, step: () => k };
+    return { play, pause, restart: () => go(0), go, seek, end, destroy, step: () => k };
   }
 
-  return { has, script, total, player, ids: () => Object.keys(S) };
+  return { has, script, total, player, strokeShape, measure, focusOf, ids: () => Object.keys(S) };
 })();
 
 if (typeof module !== 'undefined') module.exports = Demo;

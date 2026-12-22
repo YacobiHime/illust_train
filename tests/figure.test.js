@@ -116,7 +116,7 @@ test('見方の設定は範囲にそろえる（壊れた値でも使える）',
     { controls: 'blender', quality: 'rt', lightHeight: 85, outline: false });
   assert.strictEqual(Figure.cleanViewSettings({ quality: 'ultra', lightHeight: 'x' }).quality, 'anime');
   assert.strictEqual(Figure.qualityOf('fine'), 'anime'); // 前の版の「きれい」
-  assert.deepStrictEqual(Object.keys(Figure.QUALITY), ['anime', 'real', 'rt', 'fast']);
+  assert.deepStrictEqual(Object.keys(Figure.QUALITY), ['anime', 'soft', 'real', 'rt', 'fast']);
   assert.strictEqual(Figure.cleanViewSettings({ lightHeight: 'x' }).lightHeight, 45);
   assert.strictEqual(Figure.qualityOf('fast'), 'fast');
 });

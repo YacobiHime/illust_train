@@ -570,6 +570,10 @@ body.mini .more-tools { display: none; }
 .demo-bar { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
 .demo-bar .demo-play { min-width: 84px; }
 .demo-slow { font-size: 12px; color: var(--muted); display: inline-flex; gap: 4px; align-items: center; margin-left: 4px; }
+.demo-track { display: flex; gap: 3px; padding: 5px 0; cursor: pointer; touch-action: none; }
+.demo-seg { min-width: 6px; height: 7px; border-radius: 4px; background: #e2ddd2; overflow: hidden; transition: height .12s; }
+.demo-track:hover .demo-seg { background: #d6cfbf; }
+.demo-seg i { display: block; width: 0; height: 100%; border-radius: 4px; background: var(--accent); }
 .demo-steps { margin: 0; padding-left: 0; list-style: none; display: flex; flex-direction: column; gap: 2px; font-size: 12.5px; }
 .demo-steps li { padding: 3px 8px; border-radius: 6px; cursor: pointer; color: var(--muted); }
 .demo-steps li:hover { background: #efe9dd; }

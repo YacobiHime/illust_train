@@ -426,9 +426,10 @@ const Figure = (() => {
   const controlsOf = (id) => CONTROLS[id] || CONTROLS.standard;
   const controlsHelp = (id) => [...controlsOf(id).help, ...COMMON_HELP];
 
-  // 画質。fast は軽く、fine は環境光・陰（環境遮蔽）・輪郭線つき、rt はレイトレーシング（光の跳ね返りまで計算）
+  // 画質。fast は軽く、anime・soft はアニメ調のゲーム風（anime-shade.js）、real は環境光・物の間の陰つき、rt はレイトレーシング（光の跳ね返りまで計算）
   const QUALITY = {
-    anime: { label: 'アニメ（ゲーム風）', tip: 'アニメ調のゲームのような描き方。影はモデルの影色で塗り、輪郭線とふちの光をつける' },
+    anime: { label: 'アニメ（くっきり）', tip: '原神のような、境目のはっきりした影・髪のつや・ふちの光・色のついた輪郭線' },
+    soft: { label: 'アニメ（質感あり）', tip: 'NTE や白銀の城のような、やわらかい影に、肌・髪・布・革のつやを足した描き方' },
     real: { label: '写実', tip: 'まわりからの光・物の間の陰をつけた、現実に近い描き方' },
     rt: { label: 'レイトレーシング', tip: '光の跳ね返り・やわらかい影まで計算する写実の描き方。止めて見ると少しずつきれいになる（色つき・粘土のとき）' },
     fast: { label: '軽い', tip: '古いパソコンでも動く表示' },
@@ -446,7 +447,7 @@ const Figure = (() => {
     return p ? p.id : '';
   };
 
-  // 前の版の「きれい」（fine）は、アニメ（ゲーム風）にする
+  // 前の版の「きれい」（fine）は、アニメ（くっきり）にする
   const qualityOf = (id) => (QUALITY[id] ? id : 'anime');
 
   /** 自由に見るときの設定を正しい範囲にそろえる（保存した値が壊れていても使えるように） */
