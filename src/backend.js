@@ -105,6 +105,17 @@ const Backend = (() => {
       startDrawing: (part) => T.core.invoke('start_drawing', { part: part || null }),
       saveSai2: () => T.core.invoke('save_sai2'),
       detectSai2: () => T.core.invoke('detect_sai2'),
+      // ---- 作品（pieces.rs） ----
+      /** 作品のファイルを作る（template … ファイルか「builtin:…」。null なら白紙）→ { path, dir, born, layer } */
+      createPiece: (name, template) => T.core.invoke('create_piece', { name, template }),
+      /** 作品を SAI2 で開く（again … もう開いてあると覚えていても開く）→ startDrawing と同じ形 */
+      openPiece: (path, again) => T.core.invoke('open_piece', { path, again }),
+      /** テンプレートと作品の今のようす → [{ path, file, exists, mtime, preview }] */
+      pieceCards: (paths) => T.core.invoke('piece_cards', { paths }),
+      pickFiles: async (title, name, extensions) => {
+        const r = await T.dialog.open({ multiple: true, directory: false, title, filters: [{ name, extensions }] });
+        return Array.isArray(r) ? r : [];
+      },
       pickFile: async (title, name, extensions) => {
         const r = await T.dialog.open({ multiple: false, directory: false, title, filters: [{ name, extensions }] });
         return typeof r === 'string' ? r : null;
@@ -163,6 +174,10 @@ const Backend = (() => {
     saveSai2: async () => ({ saved: false, reason: 'not_set' }),
     detectSai2: async () => null,
     pickFile: async () => null,
+    pickFiles: async () => [],
+    createPiece: async () => { throw new Error('アプリ版でだけ使えます'); },
+    openPiece: async () => { throw new Error('アプリ版でだけ使えます'); },
+    pieceCards: async () => [],
     setSessionRunning: async () => {},
     trayOk: async () => false,
     previewReminder: async () => { throw new Error('お知らせはアプリ版でだけ使えます'); },

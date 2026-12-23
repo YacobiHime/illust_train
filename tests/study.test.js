@@ -216,6 +216,8 @@ test('項目ごとのキャンバスの名前から、作品の種類', () => {
   assert.strictEqual(Study.kindFromName('oekaki_2026-12-16_自由描き.png'), 'free');
   assert.strictEqual(Study.kindFromName('oekaki_2026-12-16_自由描き'), 'free');
   // 1日1枚のキャンバス・ほかの絵は分からない
+  assert.strictEqual(Study.kindFromName('oekaki_作品_夏の一枚 (2).psd'), 'piece');
+  assert.strictEqual(Study.kindFromName('sub/oekaki_作品_oekaki_2026-12-16_課題.png'), 'piece');
   assert.strictEqual(Study.kindFromName('oekaki_2026-12-16.psd'), '');
   assert.strictEqual(Study.kindFromName('2026-12-16_課題メモ.png'), '');
   assert.strictEqual(Study.kindFromName(''), '');

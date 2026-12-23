@@ -158,4 +158,5 @@ const ART_KINDS = [
   { id: 'drill', label: 'Drawabox課題' },
   { id: 'free', label: '自由描き' },
   { id: 'copy', label: '模写' },
+  { id: 'piece', label: '作品づくり' },
 ];

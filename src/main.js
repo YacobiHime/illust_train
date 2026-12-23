@@ -55,6 +55,8 @@ const defaultState = () => ({
   head_drills: [],
   figure_drills: [],
   ex_progress: {},
+  piece_templates: [],
+  pieces: [],
 });
 
 function normalize(s) {
@@ -73,6 +75,8 @@ function normalize(s) {
     head_drills: Array.isArray(s.head_drills) ? s.head_drills : [],
     figure_drills: Array.isArray(s.figure_drills) ? s.figure_drills : [],
     ex_progress: s.ex_progress && typeof s.ex_progress === 'object' && !Array.isArray(s.ex_progress) ? s.ex_progress : {},
+    piece_templates: Pieces.cleanTemplates(s.piece_templates),
+    pieces: Pieces.cleanPieces(s.pieces),
   };
   // 前の版で手で付けた完了・箱の数を、進み具合に移す（1回だけ）。完了の一覧は進み具合から作り直す
   Progress.migrate(out);
@@ -606,6 +610,7 @@ function renderStart() {
       </div>
       ${moodSummary()}
       ${nudge}
+      ${PiecesView.startLine(false)}
       ${FixedView.startLine(false)}`;
     return;
   }
@@ -624,6 +629,7 @@ function renderStart() {
     <div class="start-foot">
       <span class="more-label">もう少し描く：</span>${[10, 20, 30].map((m) => `<button class="small" data-action="more" data-min="${m}">${m}分</button>`).join('')}
       ${dueLine()}
+      ${PiecesView.startLine(true)}
       ${FixedView.startLine(true)}
     </div>
     ${rec.mood_after ? moodSummary() : ''}`;
@@ -1000,6 +1006,7 @@ function renderNow() {
         if (r) btns.push(`<button class="small" data-action="ref-open" data-mode="${r.mode}" ${r.guide ? `data-guide="${r.guide}"` : ''}>${esc(r.label)}</button>`);
       }
     }
+    btns.push(PiecesView.nowButton());
   } else if (p.kind === 'memory') {
     const due = dueLine();
     if (due) btns.push(due);
@@ -1772,7 +1779,7 @@ function renderWeek() {
   });
   const chart = `<svg class="wk-chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="日ごとのタイマーの分">${g}</svg>`;
 
-  const KIND_NAMES = { drill: '課題', free: '自由描き', warmup: 'ウォームアップ', copy: '模写', other: 'そのほか' };
+  const KIND_NAMES = { drill: '課題', free: '自由描き', warmup: 'ウォームアップ', copy: '模写', piece: '作品づくり', other: 'そのほか' };
   const did = [
     ...Object.entries(s.art).filter(([, n]) => n).map(([k, n]) => [`${KIND_NAMES[k]}の絵`, `${n}枚`]),
     ['模写（ずれを記録）', s.copies ? `${s.copies}回` : ''],
@@ -1823,7 +1830,7 @@ function renderCalendar() {
     if (st.ellipse.n) parts.push(`楕円${st.ellipse.n}個 形のずれ ${p(st.ellipse.err)}`);
     return `${c.name}：${parts.join('・')}${c.ex ? '（自動）' : ''}`;
   };
-  const kindNames = { drill: '課題の絵', free: '自由描き', warmup: 'ウォームアップ', copy: '模写', other: 'そのほか' };
+  const kindNames = { drill: '課題の絵', free: '自由描き', warmup: 'ウォームアップ', copy: '模写', piece: '作品づくり', other: 'そのほか' };
   const inMonth = CAL.sel.slice(0, 7) === `${CAL.y}-${String(CAL.m).padStart(2, '0')}`;
   $('#calendar').innerHTML = `
     <div class="stats">${tiles}</div>
@@ -2259,7 +2266,7 @@ function showTab(name) {
   $$('.page').forEach((p) => p.classList.toggle('active', p.id === `page-${name}`));
   if (name === 'today') renderToday();
   if (name === 'lessons') renderLessons();
-  if (name === 'gallery') loadGallery();
+  if (name === 'gallery') { loadGallery(); PiecesView.refresh(); }
   if (name === 'check') Check.onShow();
   if (name === 'history') renderHistory();
   if (name === 'settings') renderSettings();
@@ -2582,6 +2589,7 @@ document.addEventListener('keydown', (ev) => {
 async function init() {
   Check.bind();
   FixedView.bind();
+  PiecesView.bind();
   try {
     S = normalize(await Backend.load());
   } catch (e) {
@@ -2605,7 +2613,7 @@ async function init() {
   // 前回のフォルダの表示許可と監視を始めておく（失敗しても作品画面で再挑戦する）
   if (S.settings.watch_dir) armWatch(S.settings.watch_dir).then(() => setTimeout(() => countPastWarmups().catch(() => {}), 3000));
   Backend.onArtworksChanged(() => {
-    if ($('#page-gallery').classList.contains('active')) loadGallery();
+    if ($('#page-gallery').classList.contains('active')) { loadGallery(); PiecesView.refresh(); }
     // 描き終えたあとのカードは、保存した絵が出たら並べ直す
     else if (doneDay && timerIdle()) loadGallery().then(() => renderStart(), () => {});
   }).catch(() => {});

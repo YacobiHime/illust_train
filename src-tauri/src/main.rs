@@ -4,6 +4,7 @@
 mod artworks;
 mod habit;
 mod model3d;
+mod pieces;
 mod reference;
 mod psd;
 mod sai2;
@@ -70,15 +71,19 @@ async fn set_watch_dir(app: AppHandle, dir: Option<String>) -> Result<(), String
     .map_err(|e| e.to_string())?
 }
 
+/// SAI2 で保存した PSD は、見本の PNG にしてここに置く（画面で見られるように、表示の許可も付ける）
+fn previews_dir(app: &AppHandle) -> Option<std::path::PathBuf> {
+    let p = app.path().app_cache_dir().ok()?.join("psd-previews");
+    let _ = std::fs::create_dir_all(&p);
+    let _ = app.asset_protocol_scope().allow_directory(&p, false);
+    Some(p)
+}
+
 #[tauri::command]
 async fn scan_artworks(app: AppHandle, dir: String) -> Result<Vec<Artwork>, String> {
-    // SAI2 で保存した PSD は、見本の PNG にしてここに置く（作品の画面で見られるように）
-    let previews = app.path().app_cache_dir().ok().map(|d| d.join("psd-previews"));
-    if let Some(p) = &previews {
-        let _ = std::fs::create_dir_all(p);
-        let _ = app.asset_protocol_scope().allow_directory(p, false);
-    }
-    tauri::async_runtime::spawn_blocking(move || artworks::scan_with(&dir, previews.as_deref()))
+    let previews = previews_dir(&app);
+    let pieces = app.state::<HabitState>().state.lock().unwrap().as_ref().map(|s| s.pieces.clone()).unwrap_or_default();
+    tauri::async_runtime::spawn_blocking(move || artworks::scan_with(&dir, previews.as_deref(), &pieces))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -150,19 +155,67 @@ async fn scan_folder(app: AppHandle, dir: String) -> Result<Vec<Artwork>, String
 
 // ---- 続けるための仕組み ----
 
+/// 最後に保存された設定。SAI2 の場所が未設定なら、よくある場所から探して使う
+/// （見つけた場所も返し、画面側が設定に覚える）。フォルダを探すので、別スレッドで呼ぶ
+fn with_sai2(mut settings: state::Settings) -> (state::Settings, Option<String>) {
+    let mut found = None;
+    if settings.sai2_exe.as_deref().map(str::trim).unwrap_or("").is_empty() {
+        found = sai2::detect();
+        settings.sai2_exe = found.clone();
+    }
+    (settings, found)
+}
+
+fn saved_settings(app: &AppHandle) -> state::Settings {
+    app.state::<HabitState>().state.lock().unwrap().as_ref().map(|s| s.settings.clone()).unwrap_or_default()
+}
+
+// ---- 作品を始める ----
+
+/// テンプレート（無ければ白紙）から、作品のファイルを作る。場所は毎日のキャンバスと同じフォルダ
+#[tauri::command]
+async fn create_piece(app: AppHandle, name: String, template: Option<String>) -> Result<pieces::Made, String> {
+    let settings = saved_settings(&app);
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = settings.canvas_dir.as_deref().map(str::trim).filter(|d| !d.is_empty()).map(std::path::PathBuf::from);
+        let dir = dir.or_else(sai2::default_canvas_dir).ok_or("作品を置くフォルダが分かりません")?;
+        let template = template.filter(|t| !t.trim().is_empty());
+        pieces::create(&dir, &name, template.as_deref(), &settings.canvas_size)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// 作品を SAI2 で開く
+#[tauri::command]
+async fn open_piece(app: AppHandle, path: String, again: bool) -> Result<sai2::StartResult, String> {
+    let settings = saved_settings(&app);
+    tauri::async_runtime::spawn_blocking(move || {
+        let (settings, found) = with_sai2(settings);
+        let mut r = sai2::open_piece(&settings, std::path::Path::new(&path), again);
+        r.found_exe = found;
+        r
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+/// テンプレートと作品の、今のようす（あるか・いつ保存したか・見本の絵）
+#[tauri::command]
+async fn piece_cards(app: AppHandle, paths: Vec<String>) -> Result<Vec<pieces::Card>, String> {
+    let previews = previews_dir(&app);
+    tauri::async_runtime::spawn_blocking(move || pieces::cards(&paths, previews.as_deref()))
+        .await
+        .map_err(|e| e.to_string())
+}
+
 /// 「始める」で SAI2 を開く（もう起動していれば前に出す）。設定は最後に保存された記録から読む
 #[tauri::command]
 async fn start_drawing(app: AppHandle, part: Option<String>) -> Result<sai2::StartResult, String> {
-    let hs = app.state::<HabitState>();
-    let mut settings = hs.state.lock().unwrap().as_ref().map(|s| s.settings.clone()).unwrap_or_default();
+    let settings = saved_settings(&app);
     let date = habit::today_key(&chrono::Local::now());
     tauri::async_runtime::spawn_blocking(move || {
-        // SAI2 の場所が未設定なら、よくある場所から探して使う（見つけた場所は画面側が設定に覚える）
-        let mut found = None;
-        if settings.sai2_exe.as_deref().map(str::trim).unwrap_or("").is_empty() {
-            found = sai2::detect();
-            settings.sai2_exe = found.clone();
-        }
+        let (settings, found) = with_sai2(settings);
         let mut r = sai2::start(&settings, &date, part.as_deref());
         r.found_exe = found;
         r
@@ -174,8 +227,7 @@ async fn start_drawing(app: AppHandle, part: Option<String>) -> Result<sai2::Sta
 /// SAI2 に保存させる（Ctrl+S）。設定は最後に保存された記録から読む
 #[tauri::command]
 async fn save_sai2(app: AppHandle) -> Result<sai2::SaveResult, String> {
-    let hs = app.state::<HabitState>();
-    let settings = hs.state.lock().unwrap().as_ref().map(|s| s.settings.clone()).unwrap_or_default();
+    let settings = saved_settings(&app);
     tauri::async_runtime::spawn_blocking(move || sai2::request_save(&settings))
         .await
         .map_err(|e| e.to_string())
@@ -322,6 +374,9 @@ fn main() {
             scan_folder,
             read_image,
             start_drawing,
+            create_piece,
+            open_piece,
+            piece_cards,
             save_sai2,
             detect_sai2,
             set_session_running,

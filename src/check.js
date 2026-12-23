@@ -194,7 +194,8 @@ const Check = (() => {
       toast(S.settings.watch_dir ? '作品のフォルダに画像がありません' : '作品の画面でフォルダを選ぶか、「画像を開く」で選んでください');
       return;
     }
-    await open(artSource(items[0]));
+    // 何日もかけて描く作品（ガイドの線が入っている）より、ふだんの絵を先に
+    await open(artSource(items.find((i) => Study.kindFromName(i.rel) !== 'piece') || items[0]));
   }
 
   async function openFile() {

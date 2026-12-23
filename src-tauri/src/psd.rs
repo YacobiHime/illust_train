@@ -75,9 +75,128 @@ fn unicode_name(s: &str) -> Vec<u8> {
     v
 }
 
-/// 白紙のキャンバスの PSD（幅・高さはピクセル、1〜30000）
-pub fn blank(width: u32, height: u32, dpi: u32) -> Vec<u8> {
-    let (width, height) = (width.clamp(1, 30000), height.clamp(1, 30000));
+/// 描くためのレイヤーの名前（テンプレートから始めた作品に足す）
+pub const DRAW_LAYER: &str = "ここに描く";
+
+/// 書き出すレイヤー1枚（キャンバスと同じ大きさ）
+struct Sheet {
+    name: &'static str,
+    /// 画面に出る名前
+    shown: &'static str,
+    /// 不透明度保護
+    protect: bool,
+    /// (チャンネルの番号, 圧縮の種類・行の長さの表・画素)。-1 は不透明度
+    chans: Vec<(i16, Vec<u8>)>,
+}
+
+/// 1チャンネルを、レイヤーの画素の形にする（1 = RLE）
+fn rle((counts, data): (Vec<u8>, Vec<u8>)) -> Vec<u8> {
+    [&1u16.to_be_bytes()[..], &counts, &data].concat()
+}
+
+/// 全体が同じ色のレイヤー
+fn flat_sheet(name: &'static str, shown: &'static str, (w, h): (u32, u32), alpha: u8, color: u8, protect: bool) -> Sheet {
+    let chans = [(-1i16, alpha), (0, color), (1, color), (2, color)];
+    Sheet { name, shown, protect, chans: chans.map(|(id, v)| (id, rle(channel(w, h, v)))).to_vec() }
+}
+
+/// 描くための透明なレイヤー
+fn draw_sheet(size: (u32, u32)) -> Sheet {
+    flat_sheet("draw", DRAW_LAYER, size, 0, 255, false)
+}
+
+/// 1行を PackBits で縮める（同じ値が3つ以上続くところをまとめる）
+fn pack_row(src: &[u8], out: &mut Vec<u8>) {
+    let run = |i: usize| src[i..].iter().take(128).take_while(|v| **v == src[i]).count();
+    let mut i = 0;
+    while i < src.len() {
+        let n = run(i);
+        if n >= 3 {
+            out.extend_from_slice(&[(257 - n) as u8, src[i]]);
+            i += n;
+            continue;
+        }
+        let start = i;
+        while i < src.len() && i - start < 128 && run(i) < 3 {
+            i += 1;
+        }
+        out.push((i - start - 1) as u8);
+        out.extend_from_slice(&src[start..i]);
+    }
+}
+
+/// 絵の1チャンネル。px は step バイトおきに並んだ画素
+fn plane(px: &[u8], w: usize, step: usize, at: usize) -> (Vec<u8>, Vec<u8>) {
+    let (mut counts, mut data) = (Vec::new(), Vec::new());
+    let mut row = Vec::with_capacity(w);
+    for line in px.chunks_exact(w * step) {
+        row.clear();
+        row.extend(line.iter().skip(at).step_by(step));
+        let before = data.len();
+        pack_row(&row, &mut data);
+        counts.extend_from_slice(&((data.len() - before) as u16).to_be_bytes());
+    }
+    (counts, data)
+}
+
+/// 統合した画像（3チャンネル）の形にする
+fn merged_section(planes: [(Vec<u8>, Vec<u8>); 3]) -> Vec<u8> {
+    let mut v = 1u16.to_be_bytes().to_vec(); // RLE
+    planes.iter().for_each(|(counts, _)| v.extend_from_slice(counts));
+    planes.iter().for_each(|(_, data)| v.extend_from_slice(data));
+    v
+}
+
+/// レイヤーの記録（画素の前に並ぶ部分）
+fn record(l: &Sheet, (width, height): (u32, u32)) -> Vec<u8> {
+    let mut v = Vec::new();
+    for n in [0, 0, height as i32, width as i32] {
+        v.extend_from_slice(&n.to_be_bytes()); // 上・左・下・右
+    }
+    v.extend_from_slice(&(l.chans.len() as u16).to_be_bytes());
+    for (id, data) in &l.chans {
+        v.extend_from_slice(&id.to_be_bytes());
+        v.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    }
+    v.extend_from_slice(b"8BIMnorm");
+    // 不透明度・クリッピング・フラグ（1 = 不透明度保護。表示はする）・予備
+    v.extend_from_slice(&[255, 0, l.protect as u8, 0]);
+    let name = pascal_padded(l.name, 4);
+    let extra = [layer_info(b"luni", &unicode_name(l.shown)), layer_info(b"lspf", &(l.protect as u32).to_be_bytes())].concat();
+    v.extend_from_slice(&((8 + name.len() + extra.len()) as u32).to_be_bytes());
+    v.extend_from_slice(&0u32.to_be_bytes()); // レイヤーマスクなし
+    v.extend_from_slice(&0u32.to_be_bytes()); // 合成範囲なし
+    v.extend_from_slice(&name);
+    v.extend_from_slice(&extra);
+    v
+}
+
+/// 画像リソース1つ（名前は空）
+fn resource(id: u16, data: &[u8]) -> Vec<u8> {
+    let mut v = b"8BIM".to_vec();
+    v.extend_from_slice(&id.to_be_bytes());
+    v.extend_from_slice(&[0, 0]);
+    v.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    v.extend_from_slice(data);
+    v.resize(v.len() + data.len() % 2, 0);
+    v
+}
+
+/// レイヤーと統合した画像の区画（sheets は下から順）
+fn layer_section(sheets: &[Sheet], size: (u32, u32)) -> Vec<u8> {
+    let mut info = (sheets.len() as i16).to_be_bytes().to_vec();
+    sheets.iter().for_each(|l| info.extend_from_slice(&record(l, size)));
+    sheets.iter().flat_map(|l| &l.chans).for_each(|(_, data)| info.extend_from_slice(data));
+    info.resize(info.len().next_multiple_of(4), 0);
+    let mut v = ((4 + info.len() + 4) as u32).to_be_bytes().to_vec();
+    v.extend_from_slice(&(info.len() as u32).to_be_bytes());
+    v.extend_from_slice(&info);
+    v.extend_from_slice(&0u32.to_be_bytes()); // 全体のマスクなし
+    v
+}
+
+/// PSD にまとめる。sheets は下から順、active … 選んでおくレイヤー（下から数えて何枚目か。0 から）
+fn assemble((width, height): (u32, u32), dpi: u32, sheets: &[Sheet], active: u16, merged: &[u8]) -> Vec<u8> {
     let mut f = Vec::new();
     // ---- ヘッダー ----
     f.extend_from_slice(b"8BPS");
@@ -90,79 +209,84 @@ pub fn blank(width: u32, height: u32, dpi: u32) -> Vec<u8> {
     f.extend_from_slice(&3u16.to_be_bytes()); // RGB
     // ---- カラーモード（なし） ----
     f.extend_from_slice(&0u32.to_be_bytes());
-    // ---- 画像リソース：解像度（ResolutionInfo 0x03ED） ----
-    let mut res = Vec::new();
-    res.extend_from_slice(b"8BIM");
-    res.extend_from_slice(&0x03EDu16.to_be_bytes());
-    res.extend_from_slice(&[0, 0]); // 名前（空）
-    res.extend_from_slice(&16u32.to_be_bytes());
-    for _ in 0..2 {
-        res.extend_from_slice(&(dpi.clamp(1, 10000) << 16).to_be_bytes()); // 固定小数点 16.16
-        res.extend_from_slice(&1u16.to_be_bytes()); // ピクセル/インチ
-        res.extend_from_slice(&1u16.to_be_bytes()); // 単位：インチ
-    }
-    // 選ばれているレイヤー（0x0400。下から数えて何枚目か）：線画
-    res.extend_from_slice(b"8BIM");
-    res.extend_from_slice(&0x0400u16.to_be_bytes());
-    res.extend_from_slice(&[0, 0]);
-    res.extend_from_slice(&2u32.to_be_bytes());
-    res.extend_from_slice(&1u16.to_be_bytes());
+    // ---- 画像リソース：解像度（ResolutionInfo 0x03ED）と、選ばれているレイヤー（0x0400） ----
+    let mut dots = (dpi.clamp(1, 10000) << 16).to_be_bytes().to_vec(); // 固定小数点 16.16
+    dots.extend_from_slice(&1u16.to_be_bytes()); // ピクセル/インチ
+    dots.extend_from_slice(&1u16.to_be_bytes()); // 単位：インチ
+    let res = [resource(0x03ED, &dots.repeat(2)), resource(ACTIVE_LAYER, &active.to_be_bytes())].concat();
     f.extend_from_slice(&(res.len() as u32).to_be_bytes());
     f.extend_from_slice(&res);
-
-    // ---- レイヤー ----
-    // (名前, 画面に出る名前, 不透明度の値, 色の値, 不透明度保護)。最初が一番下
-    let layers = [("paper", "用紙", 255u8, 255u8, true), ("lines", "線画（ここに描く）", 0u8, 255u8, false)];
-    let mut records = Vec::new();
-    let mut pixels = Vec::new();
-    for (name, shown, alpha, color, protect) in layers {
-        records.extend_from_slice(&0i32.to_be_bytes()); // 上
-        records.extend_from_slice(&0i32.to_be_bytes()); // 左
-        records.extend_from_slice(&(height as i32).to_be_bytes()); // 下
-        records.extend_from_slice(&(width as i32).to_be_bytes()); // 右
-        records.extend_from_slice(&4u16.to_be_bytes()); // チャンネル数
-        for (id, value) in [(-1i16, alpha), (0, color), (1, color), (2, color)] {
-            let (counts, data) = channel(width, height, value);
-            records.extend_from_slice(&id.to_be_bytes());
-            records.extend_from_slice(&((2 + counts.len() + data.len()) as u32).to_be_bytes());
-            pixels.extend_from_slice(&1u16.to_be_bytes()); // RLE
-            pixels.extend_from_slice(&counts);
-            pixels.extend_from_slice(&data);
-        }
-        records.extend_from_slice(b"8BIMnorm");
-        // 不透明度・クリッピング・フラグ（1 = 不透明度保護。表示はする）・予備
-        records.extend_from_slice(&[255, 0, protect as u8, 0]);
-        let name = pascal_padded(name, 4);
-        let extra = [layer_info(b"luni", &unicode_name(shown)), layer_info(b"lspf", &(protect as u32).to_be_bytes())].concat();
-        records.extend_from_slice(&((8 + name.len() + extra.len()) as u32).to_be_bytes());
-        records.extend_from_slice(&0u32.to_be_bytes()); // レイヤーマスクなし
-        records.extend_from_slice(&0u32.to_be_bytes()); // 合成範囲なし
-        records.extend_from_slice(&name);
-        records.extend_from_slice(&extra);
-    }
-    let mut info = Vec::new();
-    info.extend_from_slice(&(layers.len() as i16).to_be_bytes());
-    info.extend_from_slice(&records);
-    info.extend_from_slice(&pixels);
-    while info.len() % 4 != 0 {
-        info.push(0);
-    }
-    let section_len = 4 + info.len() + 4;
-    f.extend_from_slice(&(section_len as u32).to_be_bytes());
-    f.extend_from_slice(&(info.len() as u32).to_be_bytes());
-    f.extend_from_slice(&info);
-    f.extend_from_slice(&0u32.to_be_bytes()); // 全体のマスクなし
-
-    // ---- 統合した画像（白） ----
-    f.extend_from_slice(&1u16.to_be_bytes());
-    let (counts, data) = channel(width, height, 255);
-    for _ in 0..3 {
-        f.extend_from_slice(&counts);
-    }
-    for _ in 0..3 {
-        f.extend_from_slice(&data);
-    }
+    f.extend_from_slice(&layer_section(sheets, (width, height)));
+    f.extend_from_slice(merged);
     f
+}
+
+/// 選ばれているレイヤーを書く画像リソース（下から数えて何枚目か）
+const ACTIVE_LAYER: u16 = 0x0400;
+
+/// 白紙のキャンバスの PSD（幅・高さはピクセル、1〜30000）
+pub fn blank(width: u32, height: u32, dpi: u32) -> Vec<u8> {
+    let size = (width.clamp(1, 30000), height.clamp(1, 30000));
+    let sheets = [
+        flat_sheet("paper", "用紙", size, 255, 255, true),
+        flat_sheet("lines", "線画（ここに描く）", size, 0, 255, false),
+    ];
+    let white = channel(size.0, size.1, 255);
+    assemble(size, dpi, &sheets, 1, &merged_section([white.clone(), white.clone(), white]))
+}
+
+/// 透明な絵（RGBA）
+pub struct Rgba {
+    pub w: u32,
+    pub h: u32,
+    pub px: Vec<u8>,
+}
+
+impl Rgba {
+    /// アプリに入れてある PNG（8ビットの RGBA）を読む
+    pub fn from_png(bytes: &[u8]) -> Result<Rgba, String> {
+        let mut r = png::Decoder::new(bytes).read_info().map_err(|e| e.to_string())?;
+        let mut px = vec![0; r.output_buffer_size()];
+        let i = r.next_frame(&mut px).map_err(|e| e.to_string())?;
+        if (i.color_type, i.bit_depth) != (png::ColorType::Rgba, png::BitDepth::Eight) {
+            return Err("テンプレートの絵の形式が違います".into());
+        }
+        Ok(Rgba { w: i.width, h: i.height, px })
+    }
+}
+
+/// 白い紙に、透明な絵を順に重ねた見た目
+pub fn over_white(pictures: &[Rgba]) -> Option<Rgb> {
+    let (w, h) = pictures.first().map(|p| (p.w, p.h))?;
+    let mut px = vec![255u8; w as usize * h as usize * 3];
+    for p in pictures {
+        for (d, s) in px.chunks_exact_mut(3).zip(p.px.chunks_exact(4)) {
+            let a = s[3] as u32;
+            if a > 0 {
+                for k in 0..3 {
+                    d[k] = ((d[k] as u32 * (255 - a) + s[k] as u32 * a + 127) / 255) as u8;
+                }
+            }
+        }
+    }
+    Some(Rgb { w, h, px })
+}
+
+/// はじめから入っているテンプレートの PSD。下から 用紙・ここに描く（選んでおく）・pictures の順。
+/// pictures … (名前, 画面に出る名前, 絵) は、どれも同じ大きさ
+pub fn template(names: &[(&'static str, &'static str)], pictures: &[Rgba], dpi: u32) -> Result<Vec<u8>, String> {
+    let look = over_white(pictures).ok_or("テンプレートの絵がありません")?;
+    let size = (look.w, look.h);
+    if names.len() != pictures.len() || pictures.iter().any(|p| (p.w, p.h) != size) {
+        return Err("テンプレートの絵の大きさがそろっていません".into());
+    }
+    let w = size.0 as usize;
+    let mut sheets = vec![flat_sheet("paper", "用紙", size, 255, 255, true), draw_sheet(size)];
+    for ((name, shown), p) in names.iter().zip(pictures) {
+        let chans = [(-1i16, 3), (0, 0), (1, 1), (2, 2)].map(|(id, at)| (id, rle(plane(&p.px, w, 4, at)))).to_vec();
+        sheets.push(Sheet { name, shown, protect: false, chans });
+    }
+    Ok(assemble(size, dpi, &sheets, 1, &merged_section([0, 1, 2].map(|k| plane(&look.px, w, 3, k)))))
 }
 
 // ---------------------------------------------------------------------------
@@ -180,6 +304,10 @@ impl Rgb {
     /// ほとんど白だけ（何も描いていない）か
     pub fn is_blank(&self) -> bool {
         self.px.iter().all(|&v| v >= 245)
+    }
+    /// 見た目が同じか（保存し直したときの、わずかな色の違いは同じとみなす）
+    pub fn looks_like(&self, o: &Rgb) -> bool {
+        self.w == o.w && self.h == o.h && self.px.iter().zip(&o.px).all(|(a, b)| a.abs_diff(*b) <= 32)
     }
     /// 全部同じ色か（統合画像が空のまま保存されている PSD を見分ける）
     fn is_uniform(&self) -> bool {
@@ -445,6 +573,170 @@ pub fn decode(bytes: &[u8]) -> Result<Rgb, String> {
     flat
 }
 
+/// PSD のレイヤーの、足す場所を決めるのに使うところ
+#[derive(Debug, Default, PartialEq)]
+struct Slot {
+    name: String,
+    /// フォルダの始まり・終わりの印
+    folder: bool,
+    /// 下のレイヤーでクリッピングしている
+    clipped: bool,
+}
+
+/// 「ここに描く」を入れる場所（下から数えて何枚目にするか）。
+/// 紙・ラフなどの上で、いちばん下のフォルダや、ガイド・枠・文字よりは下。
+/// フォルダより上にしないのは、開いたときに選ぶレイヤーの数え方が、フォルダの印を数えるかどうかで変わってしまうため
+fn draw_place(layers: &[Slot]) -> usize {
+    const ABOVE: &[&str] = &["ガイド", "guide", "枠", "コマ", "文字", "セリフ", "フキダシ", "吹き出し"];
+    let over = |l: &Slot| l.folder || ABOVE.iter().any(|k| l.name.to_lowercase().contains(k));
+    let mut at = match layers.first() {
+        Some(l) if !l.folder => 1 + layers[1..].iter().take_while(|l| !over(l)).count(),
+        _ => layers.len(),
+    };
+    // クリッピングの組の間には入れない
+    while at > 0 && layers.get(at).is_some_and(|l| l.clipped) {
+        at -= 1;
+    }
+    if at == 0 { layers.len() } else { at }
+}
+
+/// レイヤーの追加情報から、名前とフォルダの印を読む
+fn slot_of(extra: &[u8], clipped: bool) -> Result<Slot, String> {
+    let mut r = Rd { b: extra, i: 0 };
+    for _ in 0..2 {
+        let n = r.u32()? as usize; // マスク・合成範囲
+        r.take(n)?;
+    }
+    let n = r.u8()? as usize;
+    let mut s = Slot { name: String::from_utf8_lossy(r.take(n)?).into_owned(), folder: false, clipped };
+    r.take((n + 1).next_multiple_of(4) - (n + 1))?;
+    while r.i + 12 <= extra.len() {
+        if !matches!(r.take(4)?, b"8BIM" | b"8B64") {
+            break;
+        }
+        let key = r.take(4)?;
+        let n = r.u32()? as usize;
+        let data = r.take(n)?;
+        r.i += n % 2;
+        match key {
+            b"luni" if n >= 4 => {
+                let units: Vec<u16> = data[4..].chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+                s.name = String::from_utf16_lossy(&units).trim_end_matches('\0').into();
+            }
+            b"lsct" | b"lsdk" if n >= 4 => s.folder = data[..4] != [0; 4],
+            _ => {}
+        }
+    }
+    Ok(s)
+}
+
+/// 画像リソースの、選ばれているレイヤーを書きかえる
+fn resources_with_active(res: &[u8], active: u16) -> Result<Vec<u8>, String> {
+    let mut r = Rd { b: res, i: 0 };
+    let mut out = Vec::with_capacity(res.len() + 16);
+    while r.i + 12 <= res.len() {
+        let from = r.i;
+        r.take(4)?;
+        let id = r.u16()?;
+        let n = r.u8()? as usize;
+        r.take(n + (n + 1) % 2)?;
+        let n = r.u32()? as usize;
+        r.take(n)?;
+        r.i = (r.i + n % 2).min(res.len());
+        // 選択（0x0400・0x042D）と、レイヤーの枚数ぶん並ぶ組の情報（0x0402・0x0430）は、枚数が変わるので外す
+        if ![ACTIVE_LAYER, 0x042D, 0x0402, 0x0430].contains(&id) {
+            out.extend_from_slice(&res[from..r.i]);
+        }
+    }
+    out.extend_from_slice(&resource(ACTIVE_LAYER, &active.to_be_bytes()));
+    Ok(out)
+}
+
+/// PSD に透明なレイヤー「ここに描く」を足し、開いたときに選ばれているようにする。
+/// ほかのレイヤー・見た目は変えない。もう同じ名前のレイヤーがあれば、それを選ぶだけ。
+/// 8ビットの RGB でない・読めない PSD は Err（呼ぶ側は、足さずにそのまま使う）
+pub fn with_draw_layer(bytes: &[u8]) -> Result<Vec<u8>, String> {
+    let mut r = Rd { b: bytes, i: 0 };
+    if r.take(4)? != b"8BPS" || r.u16()? != 1 {
+        return Err("PSD ではありません".into());
+    }
+    r.take(6)?;
+    let channels = r.u16()? as usize;
+    let (h, w) = (r.u32()?, r.u32()?);
+    if (r.u16()?, r.u16()?) != (8, 3) || w == 0 || h == 0 || w > 30000 || h > 30000 {
+        return Err("8ビットの RGB の PSD にだけ足せます".into());
+    }
+    let n = r.u32()? as usize;
+    r.take(n)?;
+    let head = &bytes[..r.i];
+    let n = r.u32()? as usize;
+    let res = r.take(n)?;
+    let n = r.u32()? as usize;
+    let section = r.take(n)?;
+    let rest = &bytes[r.i..];
+    let finish = |active: usize, section: &[u8]| -> Result<Vec<u8>, String> {
+        let res = resources_with_active(res, active as u16)?;
+        Ok([head, &(res.len() as u32).to_be_bytes(), &res, section, rest].concat())
+    };
+
+    let mut r = Rd { b: section, i: 0 };
+    let info_len = if section.len() >= 4 { r.u32()? as usize } else { 0 };
+    if info_len == 0 {
+        // レイヤーの無い PSD：絵を「用紙」にして、その上に足す
+        let img = merged(rest, w as usize, h as usize, channels, false)?;
+        let mut paper = flat_sheet("paper", "用紙", (w, h), 255, 255, false);
+        for k in 0..3 {
+            paper.chans[k + 1].1 = rle(plane(&img.px, w as usize, 3, k));
+        }
+        return finish(1, &layer_section(&[paper, draw_sheet((w, h))], (w, h)));
+    }
+    let info = r.take(info_len)?;
+    let after = &section[r.i..]; // 全体のマスクなど
+    let mut r = Rd { b: info, i: 0 };
+    let signed = r.u16()? as i16; // 負なら、統合した画像の最初の追加チャンネルが透明度
+    let mut slots = Vec::new();
+    // レイヤーごとの、記録の始まりと、画素のバイト数
+    let (mut starts, mut sizes) = (Vec::new(), Vec::new());
+    for _ in 0..signed.unsigned_abs() {
+        starts.push(r.i);
+        r.take(16)?;
+        let mut size = 0usize;
+        for _ in 0..r.u16()? {
+            r.take(2)?;
+            size += r.u32()? as usize;
+        }
+        sizes.push(size);
+        r.take(9)?; // 8BIM・合成の種類・不透明度
+        let clipped = r.u8()? != 0;
+        r.take(2)?;
+        let n = r.u32()? as usize;
+        slots.push(slot_of(r.take(n)?, clipped)?);
+    }
+    starts.push(r.i);
+    let records_end = r.i;
+    let pixels = r.take(sizes.iter().sum())?;
+    if let Some(i) = slots.iter().position(|s| !s.folder && s.name.contains(DRAW_LAYER)) {
+        return finish(i, &[&(section.len() as u32).to_be_bytes(), section].concat());
+    }
+    if slots.len() >= i16::MAX as usize {
+        return Err("レイヤーが多すぎます".into());
+    }
+
+    let at = draw_place(&slots);
+    let sheet = draw_sheet((w, h));
+    let cut: usize = sizes[..at].iter().sum();
+    let mut out = (signed + if signed < 0 { -1 } else { 1 }).to_be_bytes().to_vec();
+    out.extend_from_slice(&info[2..starts[at]]);
+    out.extend_from_slice(&record(&sheet, (w, h)));
+    out.extend_from_slice(&info[starts[at]..records_end]);
+    out.extend_from_slice(&pixels[..cut]);
+    sheet.chans.iter().for_each(|(_, data)| out.extend_from_slice(data));
+    out.extend_from_slice(&pixels[cut..]);
+    out.resize(out.len().next_multiple_of(4), 0);
+    let len = u32::try_from(4 + out.len() + after.len()).map_err(|_| "PSD が大きすぎます")?;
+    finish(at, &[&len.to_be_bytes()[..], &(out.len() as u32).to_be_bytes(), &out, after].concat())
+}
+
 /// RGB の絵を PNG にする
 pub fn to_png(img: &Rgb) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
@@ -701,5 +993,105 @@ mod tests {
             assert_eq!((img.w, img.h), (w, h));
             assert!(img.is_blank(), "{name}");
         }
+    }
+
+    /// 名前・フォルダの印と、選ばれているレイヤーを読む
+    fn layers_of(f: &[u8]) -> (Vec<Slot>, Option<u16>) {
+        let mut r = Rd { b: f, i: 26 };
+        let n = r.u32().unwrap() as usize;
+        r.take(n).unwrap();
+        let n = r.u32().unwrap() as usize;
+        let res = r.take(n).unwrap();
+        let active = res.windows(6).position(|w| w == [b'8', b'B', b'I', b'M', 4, 0]).map(|i| u16at(res, i + 12) as u16);
+        let n = r.u32().unwrap() as usize;
+        let end = r.i + n;
+        let n = r.u32().unwrap() as usize;
+        assert!(r.i + n <= end);
+        let count = (r.u16().unwrap() as i16).unsigned_abs();
+        let slots = (0..count)
+            .map(|_| {
+                r.take(16).unwrap();
+                let ch = r.u16().unwrap() as usize;
+                r.take(ch * 6 + 9).unwrap();
+                let clipped = r.u8().unwrap() != 0;
+                r.take(2).unwrap();
+                let n = r.u32().unwrap() as usize;
+                slot_of(r.take(n).unwrap(), clipped).unwrap()
+            })
+            .collect();
+        (slots, active)
+    }
+
+    fn names(f: &[u8]) -> Vec<String> {
+        layers_of(f).0.into_iter().map(|s| s.name).collect()
+    }
+
+    #[test]
+    fn 行を縮めても元に戻る() {
+        let mut rows: Vec<Vec<u8>> = vec![vec![], vec![1], vec![1, 1], vec![1, 1, 1], vec![1, 2, 2, 3, 3, 3, 4], vec![7; 1000], (0..=255).chain(0..=255).collect()];
+        let mut seed = 1u32;
+        rows.push((0..5000).map(|_| { seed = seed.wrapping_mul(1103515245).wrapping_add(12345); (seed >> 16 & 1) as u8 }).collect());
+        for row in rows {
+            let mut packed = Vec::new();
+            pack_row(&row, &mut packed);
+            assert_eq!(unpack(&packed), row);
+        }
+    }
+
+    #[test]
+    fn 描くレイヤーを足す場所() {
+        let at = |names: &[&str]| {
+            draw_place(&names.iter().map(|n| Slot { name: n.to_string(), folder: n.starts_with('<'), clipped: n.starts_with('^') }).collect::<Vec<_>>())
+        };
+        assert_eq!(at(&["背景", "背景美術", "ラフ", "</Layer group>", "下塗り", "<塗り", "線画", "ガイド"]), 3);
+        assert_eq!(at(&["背景", "ラフ", "コマ枠", "線画", "</Layer group>", "<塗り", "ガイド"]), 2);
+        assert_eq!(at(&["背景", "ガイド（書き出す前に非表示）"]), 1);
+        assert_eq!(at(&["紙"]), 1);
+        assert_eq!(at(&["枠", "ラフ"]), 2); // いちばん下は、名前によらず紙と見る
+        assert_eq!(at(&["紙", "人", "^影", "^枠", "ガイド"]), 1); // クリッピングの組の間には入れない
+        assert_eq!(at(&["</Layer group>", "絵", "<組"]), 3); // 紙までフォルダの中なら、いちばん上
+        assert_eq!(at(&[]), 0);
+    }
+
+    #[test]
+    fn 描くレイヤーを足しても見た目は同じ() {
+        // レイヤー1枚の PSD
+        let f = psd_with_layer(40, 30, (5, 5, 20, 30), [10, 20, 200], 255, 255, 0);
+        let g = with_draw_layer(&f).unwrap();
+        let (slots, active) = layers_of(&g);
+        assert_eq!((slots.len(), slots[1].name.as_str(), active), (2, DRAW_LAYER, Some(1)));
+        assert_eq!(decode(&g).unwrap().px, decode(&f).unwrap().px);
+        // もう一度足しても増えない
+        assert_eq!(with_draw_layer(&g).unwrap(), g);
+        // 白紙のキャンバスは「線画（ここに描く）」を選ぶだけ
+        let b = blank(50, 40, 350);
+        assert_eq!(with_draw_layer(&b).unwrap(), b);
+        // 途中で切れた PSD・PSD でないものは、足さない
+        for n in 0..f.len() - 1 {
+            let _ = with_draw_layer(&f[..n]);
+        }
+        assert!(with_draw_layer(&f[..200]).is_err() && with_draw_layer(b"x").is_err());
+    }
+
+    #[test]
+    fn レイヤーの無い_psd_は絵を用紙にする() {
+        let px: Vec<u8> = (0..60 * 20 * 3).map(|i| (i % 251) as u8).collect();
+        let merged = merged_section([0, 1, 2].map(|k| plane(&px, 60, 3, k)));
+        let mut f = assemble((60, 20), 350, &[], 0, &[]);
+        f.truncate(f.len() - layer_section(&[], (60, 20)).len());
+        f.extend_from_slice(&0u32.to_be_bytes());
+        f.extend_from_slice(&merged);
+        let g = with_draw_layer(&f).unwrap();
+        assert_eq!(names(&g), ["用紙", DRAW_LAYER]);
+        assert_eq!(layers_of(&g).1, Some(1));
+        assert_eq!(decode(&g).unwrap().px, px);
+        // 統合した画像ではなく、レイヤーから作っても同じ絵になる
+        let mut r = Rd { b: &g, i: 26 };
+        for _ in 0..2 {
+            let n = r.u32().unwrap() as usize;
+            r.take(n).unwrap();
+        }
+        let n = r.u32().unwrap() as usize;
+        assert_eq!(composite_layers(r.take(n).unwrap(), 60, 20, false).unwrap().unwrap().px, px);
     }
 }

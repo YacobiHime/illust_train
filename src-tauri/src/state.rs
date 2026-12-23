@@ -37,6 +37,41 @@ pub struct AppState {
     pub figure_drills: Vec<FigureRec>,
     /// 演習の id → 進み具合（学んだか・描いた時間・数の手直し。progress.js）
     pub ex_progress: BTreeMap<String, ExProgress>,
+    /// 作品のテンプレート（PC にあるファイルを登録したもの。pieces.js）
+    pub piece_templates: Vec<PieceTemplate>,
+    /// 何日もかけて描く作品（pieces.js・pieces.rs）
+    pub pieces: Vec<Piece>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct PieceTemplate {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct Piece {
+    pub id: String,
+    pub name: String,
+    /// 作品のファイル
+    pub path: String,
+    /// もとにしたテンプレートのファイル（白紙から始めたら空）
+    pub template: String,
+    /// そのテンプレートの名前
+    pub template_name: String,
+    /// 始めた日 "YYYY-MM-DD"
+    pub started: String,
+    /// 最後に「続きを描く」で開いた日
+    pub opened: String,
+    /// 完成にした日（まだなら空）
+    pub done: String,
+    /// 作ったときのファイルの更新日時（ミリ秒）。まだ保存していないことを見分ける
+    pub born: i64,
+    /// 一覧から外した（ファイルは残る）
+    pub hidden: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -81,6 +116,8 @@ impl Default for AppState {
             head_drills: Vec::new(),
             figure_drills: Vec::new(),
             ex_progress: BTreeMap::new(),
+            piece_templates: Vec::new(),
+            pieces: Vec::new(),
         }
     }
 }
@@ -705,6 +742,34 @@ mod tests {
         assert!(old.days["2026-12-01"].drill_counts.is_empty());
         assert!(old.days["2026-12-01"].warm_counts.is_empty());
         assert!(!old.settings.progress_migrated);
+    }
+
+    #[test]
+    fn pieces_roundtrip() {
+        let d = temp_dir("pieces");
+        let mut s = AppState::default();
+        s.piece_templates.push(PieceTemplate { id: "t1".into(), name: "イベントCG".into(), path: "C:/t/cg.psd".into() });
+        s.pieces.push(Piece {
+            id: "p1".into(),
+            name: "夏の一枚".into(),
+            path: "C:/x/oekaki_作品_夏の一枚.psd".into(),
+            template: "C:/t/cg.psd".into(),
+            template_name: "イベントCG".into(),
+            started: "2026-12-23".into(),
+            opened: "2026-12-24".into(),
+            done: String::new(),
+            born: 1_798_000_000_123,
+            hidden: true,
+        });
+        save_to(&d, &s).unwrap();
+        let back = load_from(&d).unwrap();
+        assert_eq!(back.piece_templates[0].path, "C:/t/cg.psd");
+        assert_eq!(back.pieces[0].name, "夏の一枚");
+        assert_eq!(back.pieces[0].born, 1_798_000_000_123);
+        assert!(back.pieces[0].hidden);
+        // 作品が無かった版の記録も読める
+        let old: AppState = serde_json::from_str(r#"{"version":1,"box_count":2}"#).unwrap();
+        assert!(old.pieces.is_empty() && old.piece_templates.is_empty());
     }
 
     #[test]

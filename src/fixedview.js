@@ -1,7 +1,7 @@
 'use strict';
 // 定点観測の画面：今日の画面のカード（今月まだ描いていないお題）と、作品の画面の月ごとの並び。
 // 計算は fixed.js。main.js より前に読み込むので、main.js のもの（$, S, G, save, toast, loadGallery,
-// artSrc, jpDate, todayKey, showTab, renderCompare, chime, esc, dayRecord, okMs, renderStreak, renderStart）は関数の中でだけ使う。
+// artSrc, kindOf, jpDate, todayKey, showTab, renderCompare, chime, esc, dayRecord, okMs, renderStreak, renderStart）は関数の中でだけ使う。
 // 操作のつなぎは bind() で、main.js の起動時に呼ぶ。
 
 const FixedView = (() => {
@@ -147,7 +147,7 @@ const FixedView = (() => {
     if (!t) return;
     if (!Backend.isTauri || !S.settings.watch_dir) { toast('作品の画面で、書き出すフォルダを選んでください'); return; }
     await loadGallery(); // 書き出したばかりの絵を読む
-    const latest = G.items[0];
+    const latest = G.items.find((i) => kindOf(i) !== 'piece'); // 何日もかけて描く作品は、定点観測の絵にしない
     if (!latest) { toast('作品のフォルダに画像がありません。SAI2から書き出してください'); return; }
     if (Fixed.monthOf(latest.date) !== nowMonth()) {
       toast(`いちばん新しい作品（${jpDate(latest.date)}「${latest.rel}」）が今月の絵ではありません。書き出してから押してください`);

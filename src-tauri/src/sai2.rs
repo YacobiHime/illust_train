@@ -186,19 +186,49 @@ pub fn start(settings: &Settings, date: &str, part: Option<&str>) -> StartResult
         }
         None => None,
     };
+    show(&mut r, exe_path, running, file, false);
+    r
+}
+
+/// 作品（1つのファイル）を SAI2 で開く。もうこの SAI2 で開いてあれば前に出すだけ。
+/// again … 開いてあると覚えていても、もう一度開く（SAI2 でタブを閉じたあと）
+pub fn open_piece(settings: &Settings, path: &Path, again: bool) -> StartResult {
+    let _one_at_a_time = START_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut r = StartResult::default();
+    let Some(file) = crate::pieces::current_file(path) else {
+        r.notes.push(format!("作品のファイルが見つかりません：{}", path.display()));
+        return r;
+    };
+    let Some(exe) = non_empty(&settings.sai2_exe) else {
+        r.notes.push("設定で SAI2 の場所を選ぶと、ここから SAI2 で開けます。".into());
+        return r;
+    };
+    let exe_path = Path::new(exe);
+    let running = win::find_process(exe_path.file_name().and_then(|n| n.to_str()).unwrap_or("sai2.exe"));
+    r.running = running.is_some();
+    if running.is_none() && !exe_path.is_file() {
+        r.notes.push(format!("SAI2 が見つかりません：{exe}　設定で場所を選び直してください。"));
+        return r;
+    }
+    show(&mut r, exe_path, running, Some(file), again);
+    r
+}
+
+/// SAI2 にファイルを開かせる（起動していなければ起動する）。結果は r に書く
+fn show(r: &mut StartResult, exe_path: &Path, running: Option<u32>, file: Option<PathBuf>, again: bool) {
     let mut opened = OPENED.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(pid) = running {
         // 起動中の SAI2 には、まだ開いていない項目のキャンバスだけ開かせる
         opened.retain(|(p, _)| *p == pid);
         let Some(f) = file else {
             r.focused = win::focus_process(pid);
-            return r;
+            return;
         };
-        if opened.iter().any(|(_, o)| same_file(o, &f)) {
+        if !again && opened.iter().any(|(_, o)| same_file(o, &f)) {
             r.already_open = true;
             r.focused = win::focus_process(pid);
             r.file = Some(f.to_string_lossy().into_owned());
-            return r;
+            return;
         }
         match launch(exe_path, Some(&f)) {
             Ok(_) => {
@@ -208,7 +238,7 @@ pub fn start(settings: &Settings, date: &str, part: Option<&str>) -> StartResult
             }
             Err(e) => r.notes.push(format!("SAI2 でキャンバスを開けませんでした（{e}）")),
         }
-        return r;
+        return;
     }
     match launch(exe_path, file.as_deref()) {
         Ok(pid) => {
@@ -221,7 +251,6 @@ pub fn start(settings: &Settings, date: &str, part: Option<&str>) -> StartResult
         }
         Err(e) => r.notes.push(format!("SAI2 を起動できませんでした（{e}）")),
     }
-    r
 }
 
 /// sai2.exe を起動する（ファイルを渡すと開く。起動中なら、その SAI2 で開く）。戻り値はプロセス番号
@@ -572,6 +601,20 @@ mod tests {
         assert!(!title_allows_save("PaintTool SAI2 - illust.PSD"));
         // 場所が未設定なら何もしない
         assert_eq!(request_save(&Settings::default()).reason, "not_set");
+    }
+
+    #[test]
+    fn piece_without_file_or_exe_is_not_opened() {
+        let d = std::env::temp_dir().join(format!("oekaki-renshu-test-open-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        let f = d.join("oekaki_作品_x.psd");
+        let r = open_piece(&Settings::default(), &f, false);
+        assert!(r.file.is_none() && r.notes[0].contains("見つかりません"));
+        fs::write(&f, b"x").unwrap();
+        let r = open_piece(&Settings::default(), &f, false);
+        assert!(!r.launched && !r.opened && r.notes.len() == 1);
+        let _ = fs::remove_dir_all(&d);
     }
 
     #[test]

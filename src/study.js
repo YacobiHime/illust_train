@@ -358,8 +358,9 @@ const Study = (() => {
     return out;
   }
 
-  /** 項目ごとのキャンバス（oekaki_日付_課題.psd など）の名前から、作品の種類。分からなければ '' */
+  /** 項目ごとのキャンバス（oekaki_日付_課題.psd など）と作品（oekaki_作品_名前.psd）の名前から、作品の種類。分からなければ '' */
   function kindFromName(name) {
+    if (/(^|[\\/])oekaki_作品_[^\\/]+$/.test(String(name || ''))) return 'piece';
     const m = /oekaki_\d{4}-\d{2}-\d{2}_(ウォームアップ|課題|自由描き)(?:\.[^./\\]+)?$/.exec(String(name || ''));
     return m ? { ウォームアップ: 'warmup', 課題: 'drill', 自由描き: 'free' }[m[1]] : '';
   }

@@ -1,6 +1,7 @@
 //! SAI2 から書き出した画像のフォルダを読み取り・監視する。
 
 use chrono::{DateTime, Local, NaiveDate};
+use crate::state::Piece;
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -35,18 +36,19 @@ pub struct Artwork {
 
 /// 画像だけを探す（お手本・ジェスチャー用）
 pub fn scan(dir: &str) -> Result<Vec<Artwork>, String> {
-    scan_with(dir, None)
+    scan_with(dir, None, &[])
 }
 
 /// 作品用：画像に加えて、SAI2 で保存した PSD も見本の PNG にして並べる（previews … 見本を置くフォルダ）。
-/// 何も描いていない PSD（今日の白紙など）は並べない
-pub fn scan_with(dir: &str, previews: Option<&Path>) -> Result<Vec<Artwork>, String> {
+/// 何も描いていない PSD（今日の白紙など）は並べない。
+/// pieces … 何日もかけて描く作品。テンプレートのガイドが写っているだけのうちは並べない
+pub fn scan_with(dir: &str, previews: Option<&Path>, pieces: &[Piece]) -> Result<Vec<Artwork>, String> {
     let root = PathBuf::from(dir);
     if !root.is_dir() {
         return Err(format!("フォルダが見つかりません: {dir}"));
     }
     let mut out = Vec::new();
-    walk(&root, &root, 0, previews, &mut out);
+    walk(&root, &root, 0, previews, pieces, &mut out);
     out.sort_by(|a, b| b.date.cmp(&a.date).then(b.mtime.cmp(&a.mtime)));
     Ok(out)
 }
@@ -54,12 +56,42 @@ pub fn scan_with(dir: &str, previews: Option<&Path>) -> Result<Vec<Artwork>, Str
 /// 見本の大きさ（長い辺）
 const PREVIEW_MAX: u32 = 1600;
 
-/// PSD の見本の PNG を作る（もうあればそれを使う）。描いていない・読めないときは None
-fn psd_preview(path: &Path, len: u64, mtime: i64, dir: &Path) -> Option<PathBuf> {
+/// 見本のファイル名の頭（PSD のパスから決まる）
+fn preview_id(path: &Path) -> String {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     path.to_string_lossy().to_lowercase().hash(&mut h);
-    let id = format!("{:016x}", h.finish());
+    format!("{:016x}", h.finish())
+}
+
+/// 作品に、まだ何も描いていないか：作ったときのまま、または見た目がテンプレートと同じ。
+/// 見比べた結果は見本のフォルダに覚えておく（PSD が変わったら見比べ直す）
+fn piece_untouched(piece: &Piece, path: &Path, len: u64, mtime: i64, dir: &Path) -> bool {
+    if piece.born != 0 && piece.born == mtime {
+        return true;
+    }
+    if piece.template.is_empty() {
+        return false;
+    }
+    let key = format!("{}-{mtime}-{len}", preview_id(path));
+    let (same, drawn) = (dir.join(format!("{key}.same")), dir.join(format!("{key}.drawn")));
+    if same.is_file() || drawn.is_file() {
+        return same.is_file();
+    }
+    let Some(b) = crate::pieces::template_look(&piece.template) else { return false };
+    let Some(a) = std::fs::read(path).ok().and_then(|b| crate::psd::decode(&b).ok()) else { return false };
+    let is_same = a.looks_like(&b);
+    let _ = std::fs::create_dir_all(dir);
+    let _ = std::fs::write(if is_same { &same } else { &drawn }, b"");
+    is_same
+}
+
+/// PSD の見本の PNG を作る（もうあればそれを使う）。描いていない・読めないときは None
+/// 作品の一覧と作品づくりのカードが同時に作ろうとしても壊れないよう、1つずつ作る
+pub fn psd_preview(path: &Path, len: u64, mtime: i64, dir: &Path) -> Option<PathBuf> {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _lock = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let id = preview_id(path);
     let key = format!("{id}-{mtime}-{len}");
     let png = dir.join(format!("{key}.png"));
     let blank = dir.join(format!("{key}.blank"));
@@ -93,7 +125,7 @@ fn psd_preview(path: &Path, len: u64, mtime: i64, dir: &Path) -> Option<PathBuf>
     Some(png)
 }
 
-fn walk(root: &Path, dir: &Path, depth: usize, previews: Option<&Path>, out: &mut Vec<Artwork>) {
+fn walk(root: &Path, dir: &Path, depth: usize, previews: Option<&Path>, pieces: &[Piece], out: &mut Vec<Artwork>) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
         let path = entry.path();
@@ -104,7 +136,7 @@ fn walk(root: &Path, dir: &Path, depth: usize, previews: Option<&Path>, out: &mu
         let Ok(meta) = entry.metadata() else { continue };
         if meta.is_dir() {
             if depth < MAX_DEPTH {
-                walk(root, &path, depth + 1, previews, out);
+                walk(root, &path, depth + 1, previews, pieces, out);
             }
             continue;
         }
@@ -124,6 +156,11 @@ fn walk(root: &Path, dir: &Path, depth: usize, previews: Option<&Path>, out: &mu
         let mut source = None;
         let mut shown = path.clone();
         if is_psd {
+            let full = path.to_string_lossy().replace('/', "\\").to_lowercase();
+            let piece = pieces.iter().find(|p| p.path.replace('/', "\\").to_lowercase() == full);
+            if piece.is_some_and(|p| piece_untouched(p, &path, meta.len(), mtime, previews.unwrap())) {
+                continue;
+            }
             let Some(png) = psd_preview(&path, meta.len(), mtime, previews.unwrap()) else { continue };
             source = Some(path.to_string_lossy().to_string());
             shown = png;
@@ -278,15 +315,64 @@ mod tests {
         assert!(drawn.len() != n);
         std::fs::write(dir.join("oekaki_2026-12-16.psd"), &drawn).unwrap();
         std::fs::write(dir.join("note.txt"), b"x").unwrap();
-        let items = scan_with(dir.to_str().unwrap(), Some(&prev)).unwrap();
+        let items = scan_with(dir.to_str().unwrap(), Some(&prev), &[]).unwrap();
         assert_eq!(items.len(), 1, "{items:?}");
         assert_eq!(items[0].rel, "oekaki_2026-12-16.psd");
         assert_eq!(items[0].date, "2026-12-16");
         assert!(items[0].path.ends_with(".png") && Path::new(&items[0].path).is_file());
         assert!(items[0].source.as_deref().unwrap().ends_with("oekaki_2026-12-16.psd"));
         // 2回目は作り直さない（同じ見本）／お手本用の scan には PSD は出ない
-        assert_eq!(scan_with(dir.to_str().unwrap(), Some(&prev)).unwrap()[0].path, items[0].path);
+        assert_eq!(scan_with(dir.to_str().unwrap(), Some(&prev), &[]).unwrap()[0].path, items[0].path);
         assert!(scan(dir.to_str().unwrap()).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn piece_shows_only_after_drawing_on_the_template() {
+        let base = std::env::temp_dir().join(format!("oekaki-piece-scan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (dir, prev) = (base.join("art"), base.join("prev"));
+        std::fs::create_dir_all(&dir).unwrap();
+        // 統合画像が生の画素の PSD（4画素に色を付けられる）
+        let psd = |marks: &[(usize, u8)]| {
+            let mut b = Vec::new();
+            b.extend_from_slice(b"8BPS\0\x01\0\0\0\0\0\0\0\x03");
+            b.extend_from_slice(&10u32.to_be_bytes());
+            b.extend_from_slice(&20u32.to_be_bytes());
+            b.extend_from_slice(&[0, 8, 0, 3]);
+            b.extend_from_slice(&[0; 12]);
+            b.extend_from_slice(&0u16.to_be_bytes());
+            let mut px = vec![255u8; 10 * 20 * 3];
+            for (i, v) in marks {
+                px[*i] = *v;
+            }
+            b.extend_from_slice(&px);
+            b
+        };
+        let template = base.join("template.psd");
+        std::fs::write(&template, psd(&[(5, 100), (6, 100)])).unwrap(); // ガイドの線が写っている
+        let made = crate::pieces::create(&dir, "絵", template.to_str(), "a4l").unwrap();
+        let piece = Piece { path: made.path.clone(), template: template.to_string_lossy().into(), born: made.born, ..Default::default() };
+        let names = |pieces: &[Piece]| -> Vec<String> {
+            scan_with(dir.to_str().unwrap(), Some(&prev), pieces).unwrap().into_iter().map(|a| a.rel).collect()
+        };
+        assert!(names(std::slice::from_ref(&piece)).is_empty(), "作ったままなら出さない");
+        // 作品として覚えていないファイルなら、ふつうの絵として出る。そのあとでも見分けは変わらない
+        assert_eq!(names(&[]).len(), 1);
+        assert!(names(std::slice::from_ref(&piece)).is_empty());
+        let write = |b: Vec<u8>, sec: u64| {
+            std::fs::write(&made.path, b).unwrap();
+            let t = UNIX_EPOCH + Duration::from_millis(made.born as u64) + Duration::from_secs(sec);
+            std::fs::File::options().write(true).open(&made.path).unwrap().set_modified(t).unwrap();
+        };
+        // 描かずに保存しただけ（色がわずかに変わることがある）→ 出さない（2回目は覚えた結果）
+        write(psd(&[(5, 103), (6, 98)]), 5);
+        assert!(names(std::slice::from_ref(&piece)).is_empty());
+        assert!(names(std::slice::from_ref(&piece)).is_empty());
+        // 描いた → 出る
+        write(psd(&[(5, 100), (6, 100), (90, 0)]), 10);
+        assert_eq!(names(std::slice::from_ref(&piece)), vec!["oekaki_作品_絵.psd"]);
+        assert_eq!(names(std::slice::from_ref(&piece)).len(), 1);
         let _ = std::fs::remove_dir_all(&base);
     }
 

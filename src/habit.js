@@ -152,7 +152,7 @@ const Habit = (() => {
     });
     const prevKeys = weekKeys(addDaysKey(monday, -7));
     const sum = (ks, f) => ks.reduce((a, k) => a + f(k), 0);
-    const art = { warmup: 0, drill: 0, free: 0, copy: 0, other: 0 };
+    const art = { warmup: 0, drill: 0, free: 0, copy: 0, piece: 0, other: 0 };
     let artTotal = 0;
     for (const it of extra.items || []) {
       if (!it || !inWeek(it.date)) continue;

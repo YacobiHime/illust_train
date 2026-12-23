@@ -149,7 +149,7 @@ test('1週間のまとめ', () => {
   assert.strictEqual(s.prevMinutes, 20);
   assert.strictEqual(s.practicedDays, 2);
   assert.strictEqual(s.artTotal, 3);
-  assert.deepStrictEqual(s.art, { warmup: 0, drill: 1, free: 1, copy: 0, other: 1 });
+  assert.deepStrictEqual(s.art, { warmup: 0, drill: 1, free: 1, copy: 0, piece: 0, other: 1 });
   assert.deepStrictEqual([s.copies, s.memories, s.inkChecks, s.gestures, s.heads, s.sessions], [1, 1, 1, 5, 3, 1]);
   assert.strictEqual(s.figures, 2);
 });
