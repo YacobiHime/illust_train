@@ -70,8 +70,8 @@ input[type=checkbox] { width: 21px; height: 21px; accent-color: var(--accent); m
 input[type=date] { font: inherit; color: var(--ink); border: 1px solid var(--line); border-radius: 9px; background: #fff; padding: 6px 10px; min-height: 42px; }
 
 /* 今日 */
-.mins { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; }
-.mins button { padding: 6px 0; min-height: 50px; font-size: 12px; white-space: nowrap; }
+.mins { display: flex; flex-wrap: wrap; gap: 6px; }
+.mins button { flex: 1 0 auto; min-width: calc((100% - 30px) / 6); padding: 6px 2px; min-height: 50px; font-size: 12px; white-space: nowrap; }
 .mins b { font-size: 19px; }
 .chips { display: flex; gap: 8px; flex-wrap: wrap; }
 .chips button { border-radius: 99px; min-height: 42px; padding: 5px 14px; font-size: 14px; }
@@ -161,3 +161,6 @@ fieldset input { width: 20px; height: 20px; margin: 2px 0 0; accent-color: var(-
   .practice .main { grid-column: 1; }
 }
 .practice > div > * { margin-bottom: 11px; }
+
+/* スマホの字は PC の字より幅が広いので、図の中の文字を少し詰めて、端が切れないようにする */
+svg text { letter-spacing: -.05em; }

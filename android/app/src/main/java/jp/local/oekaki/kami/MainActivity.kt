@@ -13,6 +13,7 @@ import android.os.Bundle
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.util.AtomicFile
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
@@ -252,7 +253,9 @@ class MainActivity : ComponentActivity() {
 
   override fun onDestroy() {
     super.onDestroy()
-    if (::web.isInitialized) web.destroy()
+    if (!::web.isInitialized) return
+    (web.parent as? ViewGroup)?.removeView(web)
+    web.destroy()
   }
 
   private companion object {

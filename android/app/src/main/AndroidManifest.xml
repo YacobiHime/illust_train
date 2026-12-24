@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
   <!-- 画面を離れている間も、区切りを時刻どおりに知らせるため -->
   <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
   <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
@@ -34,6 +35,14 @@
         android:exported="false"
         android:grantUriPermissions="true">
       <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/paths" />
+    </provider>
+    <!-- スキャンの部品に付いてくる絵文字の仕組みは使わない（起動のたびに Google の部品につなぎ、そちらが止まると一緒に閉じられる） -->
+    <provider
+        android:name="androidx.startup.InitializationProvider"
+        android:authorities="${applicationId}.androidx-startup"
+        android:exported="false"
+        tools:node="merge">
+      <meta-data android:name="androidx.emoji2.text.EmojiCompatInitializer" tools:node="remove" />
     </provider>
   </application>
 </manifest>
