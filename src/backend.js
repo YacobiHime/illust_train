@@ -112,6 +112,15 @@ const Backend = (() => {
       openPiece: (path, again) => T.core.invoke('open_piece', { path, again }),
       /** テンプレートと作品の今のようす → [{ path, file, exists, mtime, preview }] */
       pieceCards: (paths) => T.core.invoke('piece_cards', { paths }),
+      // ---- 作品フォルダの引っ越し（relocate.rs） ----
+      /** 写す前に調べる → { from: [{ dir, template }], to, files, bytes, already, conflicts, links } */
+      planRelocate: (dir) => T.core.invoke('plan_relocate', { dir }),
+      /** 写す（元のフォルダはそのまま）→ { from, to, copied, already, redated } */
+      runRelocate: (dir) => T.core.invoke('run_relocate', { dir }),
+      /** 写している間 → cb([写した数, 全部の数, 写した大きさ, 全部の大きさ]) */
+      onRelocateProgress: (cb) => T.event.listen('relocate-progress', (e) => cb(e.payload)),
+      /** エクスプローラーで、そのフォルダのある場所を開く */
+      revealDir: (path) => T.opener.revealItemInDir(path),
       pickFiles: async (title, name, extensions) => {
         const r = await T.dialog.open({ multiple: true, directory: false, title, filters: [{ name, extensions }] });
         return Array.isArray(r) ? r : [];
@@ -178,6 +187,7 @@ const Backend = (() => {
     createPiece: async () => { throw new Error('アプリ版でだけ使えます'); },
     openPiece: async () => { throw new Error('アプリ版でだけ使えます'); },
     pieceCards: async () => [],
+    onRelocateProgress: async () => {},
     setSessionRunning: async () => {},
     trayOk: async () => false,
     previewReminder: async () => { throw new Error('お知らせはアプリ版でだけ使えます'); },

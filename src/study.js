@@ -358,11 +358,23 @@ const Study = (() => {
     return out;
   }
 
-  /** 項目ごとのキャンバス（oekaki_日付_課題.psd など）と作品（oekaki_作品_名前.psd）の名前から、作品の種類。分からなければ '' */
+  // 日付の付いた名前：oekaki_日付_種類。スマホで撮った紙は、うしろに _紙1_計30分 が付く（paper.js の nameOf）。
+  // Drive に同じ名前で2回保存したときに付く「 (1)」も読む
+  const DATED = /oekaki_\d{4}-\d{2}-\d{2}_(ウォームアップ|課題|自由描き|模写)(?:_紙(\d+)(?:_計(\d+)分)?)?(?: ?\(\d+\))?(?:\.[^./\\]+)?$/;
+  const PIECE = /(^|[\\/])oekaki_作品_[^\\/]+$/;
+  const NAME_KIND = { ウォームアップ: 'warmup', 課題: 'drill', 自由描き: 'free', 模写: 'copy' };
+
+  /** 項目ごとのキャンバス（oekaki_日付_課題.psd など）・スマホで撮った紙・作品（oekaki_作品_名前.psd）の名前から、作品の種類。分からなければ '' */
   function kindFromName(name) {
-    if (/(^|[\\/])oekaki_作品_[^\\/]+$/.test(String(name || ''))) return 'piece';
-    const m = /oekaki_\d{4}-\d{2}-\d{2}_(ウォームアップ|課題|自由描き)(?:\.[^./\\]+)?$/.exec(String(name || ''));
-    return m ? { ウォームアップ: 'warmup', 課題: 'drill', 自由描き: 'free' }[m[1]] : '';
+    if (PIECE.test(String(name || ''))) return 'piece';
+    const m = DATED.exec(String(name || ''));
+    return m ? NAME_KIND[m[1]] : '';
+  }
+
+  /** スマホで撮った紙なら { n … その日の何枚目か, min … その日に紙で描いた合計の分（無ければ 0） }。違えば null */
+  function paperOf(name) {
+    const m = PIECE.test(String(name || '')) ? null : DATED.exec(String(name || ''));
+    return m && m[2] ? { n: Number(m[2]), min: Number(m[3] || 0) } : null;
   }
 
   /** 今日の絵と比べる種類の順（課題・自由描き・模写・ウォームアップ） */
@@ -396,7 +408,7 @@ const Study = (() => {
   }
 
   return {
-    kindFromName, comparePicks, COMPARE_KINDS,
+    kindFromName, paperOf, comparePicks, COMPARE_KINDS,
     MISTAKE_TAGS, TAG, RECALL, INTERVALS,
     cleanTags, fileName, newStudy, applyCopy, applyMemory, record,
     due, scheduled, tendencies, focus, whenLabel, addDaysKey,

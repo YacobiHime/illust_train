@@ -6,6 +6,7 @@ mod habit;
 mod model3d;
 mod pieces;
 mod reference;
+mod relocate;
 mod psd;
 mod sai2;
 mod state;
@@ -20,7 +21,7 @@ use std::sync::Mutex;
 
 /// 保存は1つずつ（同じ一時ファイルを2つの保存が取り合わないように）
 static SAVE_LOCK: Mutex<()> = Mutex::new(());
-use tauri::{AppHandle, Manager, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, WindowEvent};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
@@ -209,6 +210,46 @@ async fn piece_cards(app: AppHandle, paths: Vec<String>) -> Result<Vec<pieces::C
         .map_err(|e| e.to_string())
 }
 
+// ---- 作品フォルダの引っ越し ----
+
+/// 引っ越す前に調べる：何を写すか・同じ名前でぶつからないか。何も書き込まない
+#[tauri::command]
+async fn plan_relocate(app: AppHandle, dir: String) -> Result<relocate::Plan, String> {
+    let settings = saved_settings(&app);
+    tauri::async_runtime::spawn_blocking(move || {
+        let from = relocate::sources(&settings, sai2::default_canvas_dir())?;
+        relocate::plan(from, &relocate::destination(std::path::Path::new(&dir)))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// 中身を新しい場所へ写す（元のフォルダはそのまま）。記録の書き換えは、終わったあとに画面側でする。
+/// 進み具合は relocate-progress で知らせる
+#[tauri::command]
+async fn run_relocate(app: AppHandle, dir: String) -> Result<relocate::Moved, String> {
+    let settings = saved_settings(&app);
+    tauri::async_runtime::spawn_blocking(move || {
+        // 開いたままだと、SAI2 が元の場所に保存して、写したものと食い違ってしまう
+        if sai2::is_running(&settings) {
+            return Err("SAI2 が開いています。描いた絵を保存して SAI2 を閉じてから、もう一度押してください".into());
+        }
+        let from = relocate::sources(&settings, sai2::default_canvas_dir())?;
+        let mut last = std::time::Instant::now();
+        let moved = relocate::run(from, &relocate::destination(std::path::Path::new(&dir)), |n, all, bytes, all_bytes| {
+            if n == 0 || n == all || last.elapsed().as_millis() > 100 {
+                last = std::time::Instant::now();
+                let _ = app.emit("relocate-progress", [n as u64, all as u64, bytes, all_bytes]);
+            }
+        })?;
+        // このあと画面側が記録を書き換えるので、その前の記録を残しておく
+        state::keep_copy(&app, "before-move")?;
+        Ok(moved)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// 「始める」で SAI2 を開く（もう起動していれば前に出す）。設定は最後に保存された記録から読む
 #[tauri::command]
 async fn start_drawing(app: AppHandle, part: Option<String>) -> Result<sai2::StartResult, String> {
@@ -377,6 +418,8 @@ fn main() {
             create_piece,
             open_piece,
             piece_cards,
+            plan_relocate,
+            run_relocate,
             save_sai2,
             detect_sai2,
             set_session_running,

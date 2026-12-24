@@ -209,16 +209,20 @@
             <span id="watch-dir" class="path">未設定</span>
             <button class="small" data-action="pick-dir">フォルダを選ぶ</button>
             <button class="small ghost" data-action="rescan">読み込み直す</button>
+            <button class="small ghost" data-action="mv-open" title="描いた絵とキャンバスを、Google ドライブの中などへ移す">引っ越す</button>
           </div>
           <div class="filter-row">
             <label>種類
               <select id="kind-filter"></select>
             </label>
+            <label>描いたもの
+              <select id="media-filter"><option value="all">すべて</option><option value="paper">紙</option><option value="pc">SAI2など</option></select>
+            </label>
             <button class="small" data-action="compare-month">1か月前と比べる</button>
             <button class="small" data-action="compare-first">最初の絵と比べる</button>
             <span id="gallery-count" class="muted"></span>
           </div>
-          <p class="note">「始める」で開く毎日のキャンバス（<code>oekaki_日付.psd</code>）は、メニューの区切りと「今日はここまで」で自動で保存され、そのままここに並びます（何も描いていない日は出ません）。ほかの絵は、PSD・PNG・JPG でこのフォルダに保存すれば並びます（.sai2 は読めないので、PSD か PNG で）。ファイル名に日付（例：<code>2026-12-11_箱.png</code>）を入れると、その日付で整理されます。日付が無いファイルは更新日時で並びます。紙に描いた課題は、スマホで撮ってJPGで入れても並びます（iPhoneのHEIC形式は表示できないのでJPGで）。</p>
+          <p class="note">「始める」で開く毎日のキャンバス（<code>oekaki_日付.psd</code>）は、メニューの区切りと「今日はここまで」で自動で保存され、そのままここに並びます（何も描いていない日は出ません）。ほかの絵は、PSD・PNG・JPG でこのフォルダに保存すれば並びます（.sai2 は読めないので、PSD か PNG で）。ファイル名に日付（例：<code>2026-12-11_箱.png</code>）を入れると、その日付で整理されます。日付が無いファイルは更新日時で並びます。紙に描いた絵は、スマホ版で撮ると種類と「紙」の印が付きます。ほかの方法で撮った写真も、JPGで入れれば並びます（iPhoneのHEIC形式は表示できません）。</p>
         </div>
         <div id="fixed-card" class="card fixed-card"></div>
         <div id="compare" class="card compare" hidden></div>
@@ -418,6 +422,7 @@
             <span id="canvas-dir" class="path"></span>
             <button class="small" data-action="pick-canvas-dir">選ぶ</button>
             <button class="small ghost" data-action="reset-canvas-dir">既定に戻す</button>
+            <button class="small ghost" data-action="mv-open">今までの絵ごと引っ越す</button>
           </div>
           <p class="note">毎日「oekaki_日付.psd」を作って開きます（同じ日は同じファイル）。SAI2 で「名前を付けて保存」で .sai2 にした日は、そちらを開きます。PNG を同じフォルダへ書き出すと、作品の画面に日付ごとに並びます（作品の画面のフォルダが未設定なら、このフォルダにします）。</p>
           <label class="check"><input type="checkbox" id="set-canvas-per-item"> メニューの項目ごとに別のキャンバスにする（<code>oekaki_日付_ウォームアップ.psd</code>・<code>_課題</code>・<code>_自由描き</code>。区切りで保存したあと、次の項目のキャンバスを SAI2 で開く。作品の画面で種類が自動で付く）</label>
@@ -464,6 +469,14 @@
     </div>
   </div>
 
+  <!-- 作品フォルダの引っ越し -->
+  <div id="move-modal" class="modal" hidden>
+    <div class="fig-box move-box">
+      <div class="card-head"><h2>作品フォルダの引っ越し</h2></div>
+      <div id="move-body"></div>
+    </div>
+  </div>
+
   <div id="fig-modal" class="modal" hidden>
     <div class="fig-box">
       <div class="card-head"><h2 id="fig-title"></h2><button class="small" data-action="fig-close">閉じる</button></div>
@@ -506,6 +519,7 @@
   <script src="study.js"></script>
   <script src="fixed.js"></script>
   <script src="pieces.js"></script>
+  <script src="relocate.js"></script>
   <script src="guide.js"></script>
   <script src="plan.js"></script>
   <script src="examples.js"></script>
@@ -524,6 +538,7 @@
   <script src="check.js"></script>
   <script src="fixedview.js"></script>
   <script src="piecesview.js"></script>
+  <script src="relocateview.js"></script>
   <script src="main.js"></script>
   <script src="model3d-tab.js"></script>
   <script type="module" src="figure3d.js"></script>

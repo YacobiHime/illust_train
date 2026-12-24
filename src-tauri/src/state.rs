@@ -484,6 +484,21 @@ fn save_to(dir: &Path, data: &AppState) -> Result<(), String> {
     Ok(())
 }
 
+/// 今の記録を、別の名前（state.〈label〉-日時.json）で残しておく。まだ記録が無ければ何もしない
+pub fn keep_copy(app: &AppHandle, label: &str) -> Result<(), String> {
+    keep_copy_in(&data_dir(app)?, label)
+}
+
+fn keep_copy_in(dir: &Path, label: &str) -> Result<(), String> {
+    let path = dir.join("state.json");
+    if !path.exists() {
+        return Ok(());
+    }
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+    fs::copy(&path, dir.join(format!("state.{label}-{stamp}.json"))).map_err(|e| format!("記録の控えを作れません: {e}"))?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -513,6 +528,18 @@ mod tests {
         assert_eq!(load_from(&d).unwrap().box_count, 13);
         // 控えには1つ前の記録
         assert_eq!(parse(&fs::read(d.join("state.json.bak")).unwrap()).unwrap().box_count, 12);
+    }
+
+    #[test]
+    fn keeps_a_copy_under_another_name() {
+        let d = temp_dir("keep");
+        keep_copy_in(&d, "before-move").unwrap(); // まだ記録が無い
+        assert_eq!(fs::read_dir(&d).unwrap().count(), 0);
+        save_to(&d, &AppState { box_count: 5, ..Default::default() }).unwrap();
+        keep_copy_in(&d, "before-move").unwrap();
+        let kept: Vec<_> = fs::read_dir(&d).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("state.before-move-")).collect();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(parse(&fs::read(kept[0].path()).unwrap()).unwrap().box_count, 5);
     }
 
     #[test]

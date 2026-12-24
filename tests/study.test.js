@@ -2,6 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const Study = require('../src/study.js');
+const Paper = require('../src/paper.js');
 
 test('ずれの種類：知らないもの・重複・反対向きの両方選びを除く', () => {
   assert.deepStrictEqual(Study.cleanTags(['eye-high', 'nope', 'eye-high', 'tilt']), ['eye-high', 'tilt']);
@@ -221,6 +222,23 @@ test('項目ごとのキャンバスの名前から、作品の種類', () => {
   assert.strictEqual(Study.kindFromName('oekaki_2026-12-16.psd'), '');
   assert.strictEqual(Study.kindFromName('2026-12-16_課題メモ.png'), '');
   assert.strictEqual(Study.kindFromName(''), '');
+});
+
+test('スマホで撮った紙の名前：種類と、何枚目か・その日の合計の分', () => {
+  for (const k of Paper.KINDS) {
+    const name = Paper.fileName({ day: '2026-12-24', kind: k.id, n: 2 }, 30);
+    assert.strictEqual(Study.kindFromName(`sub/${name}`), k.id, name);
+    assert.deepStrictEqual(Study.paperOf(name), { n: 2, min: 30 });
+  }
+  // タイマーを使っていない日・Drive に2回保存した・スキャンの2ページ目
+  assert.deepStrictEqual(Study.paperOf('oekaki_2026-12-24_模写_紙10.jpg'), { n: 10, min: 0 });
+  assert.deepStrictEqual(Study.paperOf('oekaki_2026-12-24_課題_紙1_計30分 (1).jpg'), { n: 1, min: 30 });
+  assert.strictEqual(Study.kindFromName('oekaki_2026-12-24_課題_紙1_計30分(1).jpg'), 'drill');
+  // 紙ではないもの
+  for (const n of ['oekaki_2026-12-24_課題.psd', 'oekaki_作品_oekaki_2026-12-24_課題_紙1.jpg', '紙1.jpg', 'oekaki_2026-12-24_課題_紙.jpg', '', null]) {
+    assert.strictEqual(Study.paperOf(n), null, String(n));
+  }
+  assert.strictEqual(Study.kindFromName('oekaki_2026-12-24_課題_紙1_メモ.jpg'), '');
 });
 
 test('今日の絵と、同じ種類の1週間前・1か月前の絵', () => {

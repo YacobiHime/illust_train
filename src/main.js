@@ -689,6 +689,7 @@ function dueLine() {
  * タイマーを動かし、SAI2 を開き（もう起動していれば前に出す）、設定によってはミニ表示にする。
  */
 async function startSession(mood) {
+  if (RelocateView.busy()) { toast('作品フォルダの引っ越しが終わってから始めてください'); return; }
   ensureAudio();
   doneDay = null;
   showTab('today');
@@ -1547,7 +1548,8 @@ function renderLessons() {
 
 // ---------- 作品 ----------
 // armedDir … 表示の許可と監視が済んでいるフォルダ（起動時にフォルダが無かった場合などは null）
-const G = { items: [], filter: 'all', compare: [null, null], modalItem: null, armedDir: null };
+// filter … 種類、media … 'all' / 'paper'（スマホで撮った紙）/ 'pc'（それ以外）
+const G = { items: [], filter: 'all', media: 'all', compare: [null, null], modalItem: null, armedDir: null };
 
 /** 画像の URL。同じファイル名で書き出し直したときに古い画像が出ないよう、更新日時を付ける */
 const artSrc = (item) => Backend.fileSrc(item.path, item.mtime);
@@ -1604,13 +1606,16 @@ async function loadGallery(rearm = false) {
 /** 作品の種類：自分で付けたもの。無ければ、項目ごとのキャンバスの名前から */
 const kindOf = (item) => (S.artworks[item.rel] && S.artworks[item.rel].kind) || Study.kindFromName(item.rel);
 const kindLabel = (k) => (ART_KINDS.find((x) => x.id === k) || ART_KINDS[0]).label;
+/** 作品の画面で選んでいる種類と、紙かどうかに合う作品（新しい順） */
+const filteredItems = () => G.items.filter((i) => (G.filter === 'all' || kindOf(i) === G.filter)
+  && (G.media === 'all' || !!Study.paperOf(i.rel) === (G.media === 'paper')));
 
 function renderGallery() {
   FixedView.render();
-  const items = G.items.filter((i) => G.filter === 'all' || kindOf(i) === G.filter);
+  const items = filteredItems();
   $('#gallery-count').textContent = `${items.length}枚`;
   if (!items.length) {
-    $('#gallery').innerHTML = `<div class="card empty">${G.items.length ? 'この種類の作品はまだありません。' : '画像がまだありません。SAI2からPNGを書き出すと、ここに自動で出てきます。'}</div>`;
+    $('#gallery').innerHTML = `<div class="card empty">${G.items.length ? '選んだ種類の作品はまだありません。' : '画像がまだありません。SAI2からPNGを書き出すと、ここに自動で出てきます。'}</div>`;
     renderCompare();
     return;
   }
@@ -1628,6 +1633,7 @@ function renderGallery() {
         return `<button class="thumb" data-action="open-art" data-rel="${esc(i.rel)}" title="${esc(i.rel)}">
           <img loading="lazy" src="${esc(artSrc(i))}" alt="">
           ${k ? `<span class="badge k-${k}">${esc(kindLabel(k))}</span>` : ''}
+          ${Study.paperOf(i.rel) ? '<span class="badge paper">紙</span>' : ''}
           ${note ? '<span class="has-note">メモ</span>' : ''}
         </button>`;
       }).join('')}</div>
@@ -1655,7 +1661,7 @@ function renderCompare() {
 
 function compareMonth() {
   if (G.items.length < 2) { toast('比べるには作品が2枚以上必要です'); return; }
-  const pool = G.items.filter((i) => G.filter === 'all' || kindOf(i) === G.filter);
+  const pool = filteredItems();
   if (pool.length < 2) { toast('この種類の作品が2枚以上必要です'); return; }
   const latest = pool[0]; // 新しい順に並んでいる
   const target = addDays(parseKey(latest.date), -30).getTime();
@@ -1669,7 +1675,7 @@ function compareMonth() {
 
 /** ガイド：1か月ごとに最初の絵と見比べる */
 function compareFirst() {
-  const pool = G.items.filter((i) => G.filter === 'all' || kindOf(i) === G.filter);
+  const pool = filteredItems();
   if (pool.length < 2) { toast('比べるには作品が2枚以上必要です'); return; }
   G.compare = [pool[pool.length - 1], pool[0]]; // 新しい順なので、最後が最初の絵
   renderCompare();
@@ -1682,7 +1688,8 @@ function openArt(rel) {
   G.modalItem = item;
   const meta = S.artworks[rel] || { kind: '', note: '' };
   $('#modal-img').src = artSrc(item);
-  $('#modal-info').innerHTML = `${esc(jpDate(item.date))}${item.date_from_name ? '' : '（更新日時より）'}<br>${esc(item.rel)}`;
+  const paper = Study.paperOf(rel);
+  $('#modal-info').innerHTML = `${esc(jpDate(item.date))}${item.date_from_name ? '' : '（更新日時より）'}${paper ? `<br>紙 ${paper.n}枚目${paper.min ? `（この日は紙で ${paper.min}分）` : ''}` : ''}<br>${esc(item.rel)}`;
   $('#modal-kind').value = meta.kind || kindOf(item);
   $('#modal-note').value = meta.note || '';
   $('#modal-fixed').innerHTML = FixedView.modalOptions(meta.fixed || '');
@@ -2535,6 +2542,9 @@ document.addEventListener('change', (ev) => {
   } else if (t.id === 'kind-filter') {
     G.filter = t.value;
     renderGallery();
+  } else if (t.id === 'media-filter') {
+    G.media = t.value;
+    renderGallery();
   } else if (t.id === 'modal-kind') {
     updateArtMeta();
   } else if (t.id === 'modal-fixed') {
@@ -2590,6 +2600,7 @@ async function init() {
   Check.bind();
   FixedView.bind();
   PiecesView.bind();
+  RelocateView.bind();
   try {
     S = normalize(await Backend.load());
   } catch (e) {

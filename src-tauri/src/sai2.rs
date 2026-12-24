@@ -190,6 +190,12 @@ pub fn start(settings: &Settings, date: &str, part: Option<&str>) -> StartResult
     r
 }
 
+/// SAI2 が起動しているか
+pub fn is_running(settings: &Settings) -> bool {
+    let name = non_empty(&settings.sai2_exe).and_then(|e| Path::new(e).file_name()).and_then(|n| n.to_str());
+    win::find_process(name.unwrap_or("sai2.exe")).is_some()
+}
+
 /// 作品（1つのファイル）を SAI2 で開く。もうこの SAI2 で開いてあれば前に出すだけ。
 /// again … 開いてあると覚えていても、もう一度開く（SAI2 でタブを閉じたあと）
 pub fn open_piece(settings: &Settings, path: &Path, again: bool) -> StartResult {

@@ -180,7 +180,9 @@ const Check = (() => {
     const seq = ++C.loadSeq;
     const items = await galleryItems();
     if (seq !== C.loadSeq) return;
-    const drill = items.find((i) => i.date === todayKey && Study.kindFromName(i.rel) === 'drill');
+    // 紙で撮った課題もある日は、SAI2 で描いたほうを先に
+    const drills = items.filter((i) => i.date === todayKey && Study.kindFromName(i.rel) === 'drill');
+    const drill = drills.find((i) => !Study.paperOf(i.rel)) || drills[0];
     if (drill) { await open(artSource(drill)); return; }
     await openLatest();
   }
@@ -833,5 +835,10 @@ const Check = (() => {
     });
   }
 
-  return { bind, onShow, renderTrend, LINE_EXERCISES, MAX_SIDE, stats, autoRecord, autoText, series, chartHtml };
+  /** 作品フォルダを引っ越した：開いている絵の記録も、新しい場所に付ける */
+  function moved(move) {
+    if (C.path) C.path = Relocate.target(C.path, move) || C.path;
+  }
+
+  return { bind, onShow, moved, renderTrend, LINE_EXERCISES, MAX_SIDE, stats, autoRecord, autoText, series, chartHtml };
 })();

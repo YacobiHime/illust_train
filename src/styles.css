@@ -202,6 +202,7 @@ input[type="number"] { width: 70px; }
 .badge.k-free { background: var(--free); }
 .badge.k-copy { background: #8a4f9e; }
 .badge.k-piece { background: #b5483b; }
+.badge.paper { left: auto; right: 6px; background: #fff; color: var(--ink, #26272b); border: 1px solid var(--line); }
 .has-note { position: absolute; right: 6px; bottom: 6px; font-size: 11px; padding: 0 6px; border-radius: 4px; background: rgba(0,0,0,.55); color: #fff; }
 
 .cmp { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
@@ -829,3 +830,11 @@ body.in-session .now-body.no-fig { grid-template-columns: 1fr; }
 .ck-count-vals span.on { color: var(--ink); }
 .ck-count-vals span.on b { color: var(--accent); }
 .ck-count p { margin: 6px 0 0; font-size: 12px; }
+
+/* ---------- 作品フォルダの引っ越し（relocateview.js） ---------- */
+.move-box { width: min(680px, 100%); }
+.mv-route { display: grid; grid-template-columns: auto 1fr; gap: 8px 14px; align-items: baseline; }
+.mv-route .note { margin: 4px 0 0; }
+.mv-list { margin: 8px 0; padding-left: 1.4em; }
+.mv-list li { margin: 4px 0; overflow-wrap: anywhere; }
+.mv-buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
