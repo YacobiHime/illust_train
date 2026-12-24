@@ -4,6 +4,12 @@ node_modules/
 src-tauri/target/
 # Tauri がビルドのたびに作り直すファイル
 src-tauri/gen/
+# Android 版のビルドの出力
+android/.gradle/
+android/.kotlin/
+android/build/
+android/app/build/
+android/local.properties
 # そのほか
 *.log
 .DS_Store

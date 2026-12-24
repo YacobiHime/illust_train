@@ -317,6 +317,25 @@ Drawabox のレッスン1（重ね線・ゴースティング線・楕円の表�
 - タイマーが動いていた時間を、1分ごとと一時停止・終了のときに、その日の「描いた時間」に足す。3分以上時計が止まっていた（スリープなど）間は数えない
 - 日付が変わったとき、一時停止中のセッションは前の日の分として終える（動いているセッションは始めた日のまま続け、終えたあとのふりかえりもその日に記録する）
 
+## スマホ版（紙で練習）
+
+PC も液タブも無いときに、紙とペンとスマホで今日のメニューを練習し、描いた紙を Google ドライブに残す Android アプリ（`android/`）。設計とこの先の予定は [docs/android-design.md](docs/android-design.md)。
+
+- **今日**：分数を選ぶと、PC 版と同じ組み方のメニューができる。今の課題は「レッスン」で選ぶ（PC 版の進み具合とはまだつながっていない）
+- **練習中**：残り時間・お手本の図（描く順番の動きも）・やること・見るところ。描いている間は画面を消さない。画面を消したり、ほかのアプリを見たりしている間は、区切りをお知らせで鳴らす。1分より長く離れていたら、戻ったときに「その間も描いていましたか？」と聞き、描いていた分だけ時間に入れる
+- **紙**：Google の書類スキャンで撮る（傾きと影を直す）。`oekaki_2026-12-24_課題_紙1_計30分.jpg` のような名前を付けて、Drive アプリの保存画面に渡す（このアプリは Drive に書き込まない）。保存した紙は7日間スマホにも残る
+- 書類スキャンが開けない機種では「Drive アプリで撮る（名前だけコピー）」を使う
+- 記録（描いた時間・今の課題）とスキャンは、アプリの中だけに置く。ギャラリーには出ない。アプリを消すと一緒に消える
+
+ビルド（JDK 17 と Android SDK が要る。`ANDROID_HOME` に SDK の場所を入れておく）：
+
+```powershell
+cd android
+.\gradlew.bat assembleRelease    # app/build/outputs/apk/release/app-release.apk
+```
+
+今は公開用の署名の鍵が無いので、試し用（`…kami.test`）としてビルドされる。
+
 ## 必要なもの（初回だけ）
 
 ```powershell
@@ -405,6 +424,11 @@ src/                 画面（ビルド不要の素の HTML/CSS/JS）
   vendor/three/      three.js r171・@pixiv/three-vrm・three-gpu-pathtracer・three-mesh-bvh（MIT。ライセンスの写しと版も置く）
   guide.js           頭と箱のガイドの形の計算（回転と透視投影）
   headdrill.js       頭の角度ドリルのお題の選び方・向きの分け方・まとめ（両方の窓とテストで使う）
+  phone.html/.css/.js  スマホ版の画面（計算は plan.js などを PC 版と共通で使う）
+  phone-backend.js   スマホ版の、Android の入れ物とのやり取り（ブラウザで開いたときは簡易版）
+  session.js         スマホ版のタイマー（離れていた時間の扱い・お知らせを鳴らす時刻）
+  paper.js           紙用の文・今の課題・スキャンの名前と一覧・描いた時間の記録
+android/             スマホ版の入れ物（Kotlin。スキャン・Drive アプリへの受け渡し・お知らせ・記録の保存）
 tests/guide.test.js  ガイドの計算のテスト
 tests/habit.test.js  週の目標・休み券・気分の集計のテスト
 tests/inkcheck.test.js  楕円・直線の当てはめと、ずれの測り方のテスト（描いた画像を作って確かめる）
@@ -421,6 +445,8 @@ tests/figure.test.js  人体のポーズ（ボーン名・左右反転・小物�
 tests/figure-lib.test.js  読み込んだモデルの一覧（前の場所からの引っ越し・足す・外す・エスケープ）と見方の設定の保存のテスト
 tests/pose-import.test.js  ポーズのファイル（VPD・VRMA）の読み込み・A ポーズの直し・脚の IK・手の形・小さな絵の骨・一覧の名前の変更とまとめて消すのテスト（テスト用に作った小さなファイルで確かめる）
 tests/fixed.test.js  定点観測の月の並べ方・まだのお題・見比べる2枚のテスト
+tests/session.test.js  スマホ版のタイマー（一時停止・離れていた時間・お知らせの時刻）のテスト
+tests/paper.test.js  紙用の文（SAI2 の言葉が残っていないか）・スキャンの名前・描いた時間の記録のテスト
 tests/pieces.test.js  作品づくりのテンプレート名・登録・並び順・記録の整え方・はじめから入っているテンプレートのテスト
 tools/templates.js    はじめから入っているテンプレートの絵（枠とガイド）
 tools/make-templates.cjs  その絵を PNG に作り直す（node tools/make-templates.cjs。Edge を使う）
@@ -441,7 +467,7 @@ src-tauri/
 tools/vendor-3d.mjs  three.js・three-vrm・three-gpu-pathtracer・three-mesh-bvh を src/vendor/three に入れ直す
 ```
 
-`src/index.html` は普通のブラウザでも開ける（作品の機能以外を確認できる）。
+`src/index.html` は普通のブラウザでも開ける（作品の機能以外を確認できる）。`src/phone.html` も開ける（スキャンと保存以外を確認できる）。
 
 ## 今後
 

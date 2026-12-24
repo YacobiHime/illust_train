@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <string name="app_name">紙で練習</string>
+  <color name="bg">#f4f2ed</color>
+  <color name="icon_bg">#2f5f9e</color>
+  <style name="App" parent="@android:style/Theme.Material.Light.NoActionBar">
+    <item name="android:windowBackground">@color/bg</item>
+    <item name="android:colorAccent">@color/icon_bg</item>
+  </style>
+</resources>
