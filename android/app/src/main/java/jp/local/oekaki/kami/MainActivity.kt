@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.VibrationEffect
 import android.os.Vibrator
+import android.provider.OpenableColumns
 import android.util.AtomicFile
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -26,6 +27,7 @@ import androidx.activity.addCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts.OpenDocument
+import androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments
 import androidx.activity.result.contract.ActivityResultContracts.RequestPermission
 import androidx.activity.result.contract.ActivityResultContracts.StartIntentSenderForResult
 import androidx.core.app.NotificationManagerCompat
@@ -81,6 +83,21 @@ class MainActivity : ComponentActivity() {
       JSONObject().put("email", drive.connect(text))
     }
   }
+
+  /** ファイル選びで選んだ、まだ写していない模写の絵（写すのは1枚ずつ、画面が頼む） */
+  private var picked = emptyList<Uri>()
+  private var pickReply: ((JSONObject) -> Unit)? = null
+  // 選んでいる間にこのアプリが止められても、結果は picked に残り、開き直した画面が drive_status で受け取る
+  private val pickImages = registerForActivityResult(OpenMultipleDocuments()) { uris ->
+    picked = uris
+    pickReply?.let { done -> background(done) { JSONObject().put("names", names(uris)) } }
+    pickReply = null
+  }
+  private fun names(uris: List<Uri>) = JSONArray(uris.map { u ->
+    try {
+      contentResolver.query(u, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
+    } catch (_: Exception) { null } ?: "名前の無い絵"
+  })
 
   private val askNotify = registerForActivityResult(RequestPermission()) { ok ->
     notifyReply?.invoke(JSONObject().put("ok", ok))
@@ -203,7 +220,7 @@ class MainActivity : ComponentActivity() {
         getSystemService(Vibrator::class.java)?.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 180, 120, 180), -1))
         done(ok)
       }
-      "drive_status" -> background(done) { ok.put("email", drive.email()).put("kept", drive.keptIds()) }
+      "drive_status" -> background(done) { ok.put("email", drive.email()).put("kept", drive.keptIds()).put("mine", drive.mineIds()).put("picked", names(picked)) }
       "drive_net" -> done(drive.net())
       "drive_key" -> { keyReply = done; pickKey.launch(arrayOf("*/*")) }
       "drive_forget" -> background(done) { drive.forget(); ok }
@@ -215,6 +232,10 @@ class MainActivity : ComponentActivity() {
         for (i in 0 until a.length()) drive.drop(a.getString(i))
         ok
       }
+      "mine_pick" -> { pickReply = done; pickImages.launch(arrayOf("image/*")) }
+      "mine_add" -> { val u = picked[q.getInt("n")]; background(done) { ok.put("file", drive.addMine(u)) } }
+      "mine_end" -> { picked = emptyList(); done(ok) }
+      "mine_drop" -> background(done) { drive.dropMine(q.getString("file")); ok }
       "leave" -> { moveTaskToBack(true); done(ok) }
       else -> throw Exception("知らない頼みごとです")
     }

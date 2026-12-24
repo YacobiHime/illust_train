@@ -160,6 +160,7 @@ input[type=date] { font: inherit; color: var(--ink); border: 1px solid var(--lin
 
 /* レッスン */
 details.card { padding: 0; }
+details.card > ol { margin: 0; padding: 0 14px 14px 34px; }
 summary { padding: 13px 14px; font-weight: bold; min-height: 48px; }
 summary .muted { font-weight: normal; }
 .ex-row { display: flex; width: 100%; align-items: center; gap: 11px; text-align: left; border: 0; border-top: 1px solid var(--line); border-radius: 0; background: none; padding: 9px 14px; }

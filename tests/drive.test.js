@@ -71,6 +71,17 @@ test('スマホに置いておく絵の入れ替え', () => {
   assert.ok(!r.drop.includes('gone') && !r.drop.includes('p1'));
 });
 
+test('自分で足した絵：くじに入る・スマホの中の絵と合わせる', () => {
+  const S = state({ mine: { 'my-a': { name: '矢野/茜.png', at: 1 }, 'my-b': { name: 'b.jpg', at: 2 }, 'my-c': { name: 'c.jpg', at: 3 }, 'my-d': { name: 'd.jpg', at: 4 } } });
+  assert.deepStrictEqual(Drive.mineItems(S).map((i) => i.path), ['my-d', 'my-c', 'my-b', 'my-a']);
+  // 1つのまとまりしか無くても3枚引ける。まだ模写していない絵が先
+  S.studies = { 'my-d': { copies: 1 } };
+  assert.deepStrictEqual(Study.makeOffer(Drive.mineItems(S), S, TODAY, { rnd: () => 0.5 }).sort(), ['my-a', 'my-b', 'my-c']);
+  // 絵が無くなったものは外し、記録に無い絵（記録する前にアプリが止められた）は足す
+  Drive.syncMine(S, ['my-b', 'my-x'], 9);
+  assert.deepStrictEqual(S.mine, { 'my-b': { name: 'b.jpg', at: 2 }, 'my-x': { name: '名前の無い絵', at: 9 } });
+});
+
 test('模写した絵は、1日に1回だけ数える', () => {
   const S = state();
   assert.ok(Drive.markCopied(S, 'x', 'x.png', TODAY));

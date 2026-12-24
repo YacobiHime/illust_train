@@ -54,7 +54,10 @@ const PhoneBackend = (() => {
       askNotify: async () => (await call('ask_notify')).ok,
       buzz: () => call('buzz'),
       // ---- Google ドライブを読む（鍵は渡ってこない） ----
-      /** { email（フォルダを共有してもらうアドレス。つないでいなければ ''）, kept: スマホに置いてある模写の絵の id } */
+      /**
+       * { email（フォルダを共有してもらうアドレス。つないでいなければ ''）, kept: スマホに置いてあるドライブの模写の絵の id,
+       *   mine: 自分で足した模写の絵の id, picked: 選んだのにまだ写していない絵の名前（選んでいる間にアプリが止められたとき） }
+       */
       driveStatus: () => call('drive_status'),
       /** { online, metered（モバイル通信など） } */
       driveNet: () => call('drive_net'),
@@ -72,6 +75,15 @@ const PhoneBackend = (() => {
       driveDrop: (files) => call('drive_drop', { files }),
       /** kind … 'copy'（置いてある模写の絵）・'small'（見本）・'big'（大きく見る）。thumb … ドライブの見本だけを使う（PSD） */
       driveSrc: (kind, id, thumb = false) => `/drive/${kind}/${encodeURIComponent(id)}${thumb ? '/thumb' : ''}`,
+      // ---- 模写の絵を、スマホのファイル選びから足す（つながなくても使える） ----
+      /** 絵を選んでもらう → 名前の一覧（やめたら空） */
+      minePick: async () => (await call('mine_pick')).names,
+      /** 選んだ絵の n 番目を、縮めてスマホに写す → id（開けない絵なら ''） */
+      mineAdd: async (n) => (await call('mine_add', { n })).file,
+      /** 選んだ絵を写し終えた */
+      mineEnd: () => call('mine_end'),
+      mineDrop: (file) => call('mine_drop', { file }),
+      mineSrc: (id, small = false) => `/drive/${small ? 'mine-small' : 'mine'}/${encodeURIComponent(id)}`,
       leave: () => call('leave'),
     };
   }
@@ -96,7 +108,7 @@ const PhoneBackend = (() => {
     bells: async () => {},
     askNotify: async () => false,
     buzz: async () => {},
-    driveStatus: async () => ({ email: '', kept: [] }),
+    driveStatus: async () => ({ email: '', kept: [], mine: [], picked: [] }),
     driveNet: async () => ({ online: false, metered: false }),
     driveKey: appOnly,
     driveForget: async () => {},
@@ -105,6 +117,11 @@ const PhoneBackend = (() => {
     driveKeep: appOnly,
     driveDrop: async () => {},
     driveSrc: () => '',
+    minePick: appOnly,
+    mineAdd: appOnly,
+    mineEnd: async () => {},
+    mineDrop: async () => {},
+    mineSrc: () => '',
     leave: async () => {},
   };
 })();

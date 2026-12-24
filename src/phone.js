@@ -1,6 +1,6 @@
 'use strict';
 // スマホ版（紙で練習）の画面。計算は plan.js・session.js・paper.js・drive.js、入れ物とのやり取りは phone-backend.js。
-// 画面：今日・レッスン・紙（スキャンして残す）・作品（ドライブの絵）・練習中・ドライブとつなぐ。押したときの動きは data-action で決める。
+// 画面：今日・レッスン・紙（スキャンして残す）・作品（ドライブの絵）・練習中・模写の絵を足す・ドライブとつなぐ。押したときの動きは data-action で決める。
 
 const $ = (q) => document.querySelector(q);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -11,7 +11,7 @@ const MIN = 60000;
 let S = {
   task: 'l0-read', task_set: false, days: {}, ex_progress: {}, scans: [], session: null,
   // sending … Drive アプリに渡して、保存できたかをまだ聞いていない紙
-  sending: [], drive: { roots: [], off: [] }, studies: {}, settings: { plan_min: Plan.DEFAULT_MIN, sound: true },
+  sending: [], drive: { roots: [], off: [] }, mine: {}, studies: {}, settings: { plan_min: Plan.DEFAULT_MIN, sound: true },
 };
 let todayKey = Habit.dateKey(new Date());
 let view = 'today';
@@ -33,6 +33,10 @@ let scanning = false;
  */
 const D = { email: '', lists: {}, at: {}, kept: new Set(), bad: new Set(), shared: null, reading: false, fill: null, error: '', media: 'all', limit: 40 };
 let drawing = false;
+/** 模写の絵を足しているところ { n, all }・足した結果の言葉・一覧に出す枚数 */
+let adding = null;
+let addNote = '';
+let mineLimit = 30;
 
 const session = () => (S.session && !S.session.finished ? S.session : null);
 const task = () => Paper.current(S, ALL_EX);
@@ -171,24 +175,29 @@ function viewToday() {
 }
 
 // ---------- 模写する絵 ----------
-const copyItems = () => Drive.copyItems(S, D.lists).filter((i) => !D.bad.has(i.path));
+const driveItems = () => Drive.copyItems(S, D.lists).filter((i) => !D.bad.has(i.path));
+const copyItems = () => [...Drive.mineItems(S), ...driveItems()];
+/** もうスマホの中にある絵か */
+const onPhone = (id) => !!S.mine[id] || D.kept.has(id);
+const copySrc = (id) => (S.mine[id] ? PhoneBackend.mineSrc(id) : PhoneBackend.driveSrc('copy', id));
 /** 一覧から無くなった絵でも、名前は出せるように */
 const copyInfo = (id) => copyItems().find((i) => i.path === id) || { path: id, name: (S.studies[id] || {}).name || '', folder: '' };
 function copyCard() {
   const d = Paper.day(S, todayKey);
   const offer = d.copy_offer || [];
-  if (!D.email || !Drive.roots(S, 'copy').length) {
-    return PhoneBackend.isApp ? `<div class="card row"><div><h3>模写する絵</h3><span class="muted">Google ドライブのフォルダから引けます</span></div><button class="small" data-action="drive">つなぐ</button></div>` : '';
+  const n = copyItems().length;
+  if (!n && !offer.length && !(D.email && Drive.roots(S, 'copy').length)) {
+    return PhoneBackend.isApp ? `<div class="card row"><div><h3>模写する絵</h3><span class="muted">${adding ? '絵を足しています…' : '先に絵を選んでおくと、ここで3枚引けます'}</span></div><button class="small" data-action="mine">絵を選ぶ</button></div>` : '';
   }
   if (!offer.length) {
-    const n = copyItems().length;
-    return `<div class="card row"><div><h3>模写する絵</h3><span class="muted">${n ? `選んだフォルダの${n}枚から3枚` : D.reading ? 'フォルダを読んでいます…' : 'フォルダに絵が見つかりません'}</span></div>
-      <button class="small" data-action="${n ? 'draw' : 'drive'}" ${drawing ? 'disabled' : ''}>${drawing ? '引いています…' : n ? '引く' : 'フォルダを見る'}</button></div>`;
+    return `<div class="card"><div class="row"><div><h3>模写する絵</h3><span class="muted">${n ? `${n}枚から3枚` : D.reading ? 'フォルダを読んでいます…' : 'フォルダに絵が見つかりません'}</span></div>
+      <button class="small" data-action="${n ? 'draw' : 'drive'}" ${drawing ? 'disabled' : ''}>${drawing ? '引いています…' : n ? '引く' : 'フォルダを見る'}</button></div>
+      <button class="link" data-action="mine">絵を足す・外す</button></div>`;
   }
   const again = (d.copy_rerolls || 0) < Study.REROLLS_PER_DAY;
   return `<div class="card"><h3>模写する絵</h3><p class="muted">${d.copy_pick ? '自由描きの時間に、この絵を模写します' : '1枚選ぶと、自由描きの時間に出ます'}</p>
-    <div class="tiles copy">${offer.map((id) => `<button data-action="copy-open" data-id="${esc(id)}" class="${id === d.copy_pick ? 'on' : ''}" aria-label="${esc(copyInfo(id).name)}"><img src="${esc(PhoneBackend.driveSrc('copy', id))}" alt=""></button>`).join('')}</div>
-    <div class="chips">${again ? `<button class="link" data-action="draw" ${drawing ? 'disabled' : ''}>${drawing ? '引いています…' : '引き直す（今日1回だけ）'}</button>` : ''}${d.copy_pick ? '<button class="link" data-action="copy-none">模写しない</button>' : ''}</div></div>`;
+    <div class="tiles copy">${offer.map((id) => `<button data-action="copy-open" data-id="${esc(id)}" class="${id === d.copy_pick ? 'on' : ''}" aria-label="${esc(copyInfo(id).name)}"><img src="${esc(copySrc(id))}" alt=""></button>`).join('')}</div>
+    <div class="chips">${again ? `<button class="link" data-action="draw" ${drawing ? 'disabled' : ''}>${drawing ? '引いています…' : '引き直す（今日1回だけ）'}</button>` : ''}${d.copy_pick ? '<button class="link" data-action="copy-none">模写しない</button>' : ''}<button class="link" data-action="mine">絵を足す・外す</button></div></div>`;
 }
 /** 3枚引く。電波が無ければ、スマホに置いてある絵から */
 async function draw() {
@@ -200,7 +209,8 @@ async function draw() {
   const old = d.copy_offer || [];
   const make = (items) => Study.makeOffer(items, S, day, { exclude: old });
   let offer = [];
-  let off = !(await PhoneBackend.driveNet().catch(() => ({}))).online;
+  // 自分で足した絵だけなら、電波は要らない
+  let off = !copyItems().every((i) => onPhone(i.path)) && !(await PhoneBackend.driveNet().catch(() => ({}))).online;
   if (!off) {
     try {
       // 開けない絵が混じっていたら、それを外して引き直す
@@ -209,12 +219,12 @@ async function draw() {
         offer = make(copyItems());
         ok = (await Promise.all(offer.map(keepOne))).every(Boolean);
       }
-      if (!ok) offer = offer.filter((id) => D.kept.has(id));
+      if (!ok) offer = offer.filter(onPhone);
     } catch (e) {
       off = true;
     }
   }
-  if (off) offer = make(copyItems().filter((i) => D.kept.has(i.path)));
+  if (off) offer = make(copyItems().filter((i) => onPhone(i.path)));
   drawing = false;
   if (!offer.length) {
     refresh();
@@ -240,7 +250,7 @@ function copyHtml(id) {
   const x = copyInfo(id);
   const flat = x.folder.replace(/\s/g, '');
   const point = COPY_POINTS.find((c) => c.names.some((n) => flat.includes(n)));
-  return `<div class="card fig"><button class="copy-img" data-action="copy-zoom" data-id="${esc(id)}" aria-label="大きく見る"><img src="${esc(PhoneBackend.driveSrc('copy', id))}" alt="模写する絵"></button>
+  return `<div class="card fig"><button class="copy-img" data-action="copy-zoom" data-id="${esc(id)}" aria-label="大きく見る"><img src="${esc(copySrc(id))}" alt="模写する絵"></button>
     <p class="muted center">押すと大きく見られます</p></div>
     ${point ? `<div class="card"><h3>この絵で見るところ</h3><p>${esc(point.points)}</p></div>` : ''}`;
 }
@@ -560,12 +570,102 @@ async function copyName() {
   }
 }
 
+// ---------- 模写の絵を足す（スマホのファイル選び） ----------
+function viewMine() {
+  const items = Drive.mineItems(S);
+  const has = D.email && Drive.roots(S, 'copy').length;
+  return `<header><button class="small" data-action="mine-close">← 戻る</button></header><h1>模写する絵を足す</h1>
+    <p>選んだ絵を縮めて、このアプリの中に写します。元の絵は変わりません。一度写せば、電波が無くても引けます。</p>
+    ${adding ? `<div class="card note"><p>写しています… <span id="adding">${adding.n}</span>/${adding.all}枚</p><p class="muted">終わるまで、この画面を開いたままにしてください</p></div>` : `${addNote ? `<div class="card note"><p>${esc(addNote)}</p></div>` : ''}<button class="primary big" data-action="mine-add">絵を選ぶ</button>`}
+    <details class="card" ${items.length ? '' : 'open'}><summary>Google ドライブの絵を選ぶには</summary><ol>
+      <li>Drive アプリの右上の丸いアイコン →「別のアカウントを追加」で、模写用のアカウントを足す（1回だけ）</li>
+      <li>「絵を選ぶ」を押し、左上の ≡ から、そのアカウントの「ドライブ」を開く</li>
+      <li>模写のフォルダを開き、1枚目を長押しして、ほかの絵も押す。右上の ︙ に「すべて選択」があれば、まとめて選べる</li>
+      <li>右上の「選択」か「開く」を押す</li></ol></details>
+    ${items.length ? `<div class="card"><h3>足した絵（${items.length}枚）</h3><p class="muted">押すと大きく見られ、いらない絵は外せます</p>
+      <div class="tiles">${items.slice(0, mineLimit).map((x) => `<button data-action="mine-open" data-id="${esc(x.path)}" aria-label="${esc(x.name)}"><img loading="lazy" src="${esc(PhoneBackend.mineSrc(x.path, true))}" alt="">${Study.copied(S.studies, x.path) ? '<span>模写した</span>' : ''}</button>`).join('')}</div>
+      ${items.length > mineLimit ? `<button class="link" data-action="mine-more">もっと見る（あと${items.length - mineLimit}枚）</button>` : ''}</div>` : ''}
+    <button class="link" style="width:100%" data-action="drive">${has ? 'Google ドライブの、読むフォルダを変える' : 'フォルダごと自動で読む（鍵の用意が要る）'}</button>`;
+}
+async function addMine() {
+  if (adding) return;
+  try {
+    await takeMine(await PhoneBackend.minePick());
+  } catch (e) {
+    toast(`絵を選ぶ画面を開けませんでした：${e.message}`);
+  }
+}
+/** 選んだ絵を写す。同じ絵は増えないので、途中で止まったら選び直せばよい */
+async function takeMine(names) {
+  if (adding || !names.length) return;
+  adding = { n: 0, all: names.length };
+  addNote = '';
+  PhoneBackend.keepAwake(true).catch(() => {});
+  if (view === 'mine' || view === 'today') refresh();
+  const got = { new: 0, same: 0, bad: 0, miss: 0 };
+  let next = 0;
+  let run = 0; // 続けて失敗した数
+  let why = '';
+  const work = async () => {
+    while (next < names.length && run < 3) {
+      const i = next++;
+      try {
+        const id = await PhoneBackend.mineAdd(i);
+        run = 0;
+        if (!id) got.bad += 1;
+        else if (S.mine[id]) got.same += 1;
+        else {
+          S.mine[id] = { name: names[i], at: Date.now() };
+          got.new += 1;
+          save();
+        }
+      } catch (e) {
+        run += 1;
+        got.miss += 1;
+        why = e.message;
+      }
+      adding.n += 1;
+      if ($('#adding')) $('#adding').textContent = adding.n;
+    }
+  };
+  await Promise.all([work(), work(), work()]); // ドライブの絵は1枚ずつ届くので、3枚ずつ並べて待つ
+  got.miss += names.length - next;
+  PhoneBackend.mineEnd().catch(() => {});
+  adding = null;
+  tellNative(); // 画面を消さない設定を、練習に合わせて戻す
+  addNote = [`${got.new}枚 足しました。`, got.same ? `${got.same}枚は、もう入っている絵でした。` : '', got.bad ? `${got.bad}枚は、絵として開けませんでした。` : '',
+    got.miss ? `${got.miss}枚は写せませんでした（${why}）。もう一度同じ絵を選ぶと、残りだけ足せます。` : ''].join('');
+  if (view === 'mine' || view === 'today') refresh();
+  if (view !== 'mine') toast(addNote);
+}
+/** 候補から絵を外す */
+function dropOffer(d, gone) {
+  d.copy_offer = (d.copy_offer || []).filter((id) => !gone(id));
+  if (d.copy_pick && gone(d.copy_pick)) d.copy_pick = '';
+}
+async function dropMine(id) {
+  try {
+    await PhoneBackend.mineDrop(id);
+  } catch (e) {
+    toast(`外せませんでした：${e.message}`);
+    return;
+  }
+  delete S.mine[id];
+  dropOffer(Paper.day(S, todayKey), (x) => x === id);
+  save();
+  closeViewer();
+  refresh();
+}
+
 // ---------- ドライブを読む ----------
 /** 起動したとき：前に読んだ一覧を出し、古くなっていたら読み直す */
 async function loadDrive() {
   const s = await PhoneBackend.driveStatus();
   D.email = s.email;
   D.kept = new Set(s.kept);
+  Drive.syncMine(S, s.mine, Date.now());
+  if (view === 'today') refresh();
+  if (s.picked.length) takeMine(s.picked); // 選んでいる間にアプリが止められていた
   if (!D.email) return;
   await Promise.all(S.drive.roots.map(async (r) => take(r.id, await PhoneBackend.driveList(r.id, false))));
   if (view === 'today' || view === 'works') refresh();
@@ -604,7 +704,7 @@ function redrawDrive() {
 }
 /** 模写の絵をスマホに置く → 置けたか（電波が無ければ失敗） */
 async function keepOne(id) {
-  if (D.kept.has(id)) return true;
+  if (onPhone(id)) return true;
   const ok = await PhoneBackend.driveKeep(id);
   (ok ? D.kept : D.bad).add(id);
   return ok;
@@ -612,7 +712,7 @@ async function keepOne(id) {
 /** 電波が無いとき用の絵を、スマホに置く。モバイル通信のときは、押したときだけ（force） */
 async function fill(force = false) {
   if (D.fill || !D.email || !Drive.roots(S, 'copy').length) return;
-  const { get, drop } = Drive.keepPlan(copyItems(), S, todayKey, [...D.kept]);
+  const { get, drop } = Drive.keepPlan(driveItems(), S, todayKey, [...D.kept]);
   if (!get.length && !drop.length) return;
   const net = await PhoneBackend.driveNet();
   if (D.fill || !net.online || (net.metered && !force)) return;
@@ -719,7 +819,7 @@ async function forgetDrive() {
   await PhoneBackend.driveForget().catch((e) => toast(e.message));
   Object.assign(D, { email: '', lists: {}, at: {}, kept: new Set(), bad: new Set(), shared: null, error: '' });
   S.drive = { roots: [], off: [] };
-  for (const d of Object.values(S.days)) if (d.copy_offer) { d.copy_offer = []; d.copy_pick = ''; }
+  for (const d of Object.values(S.days)) if (d.copy_offer) dropOffer(d, (id) => !S.mine[id]);
   saveNow();
   refresh();
 }
@@ -815,11 +915,11 @@ function answerQuiz(input) {
 }
 
 // ---------- 画面の切り替え ----------
-const VIEWS = { today: viewToday, practice: viewPractice, papers: viewPapers, works: viewWorks, drive: viewDrive, lessons: viewLessons, learn: viewLearn };
+const VIEWS = { today: viewToday, practice: viewPractice, papers: viewPapers, works: viewWorks, drive: viewDrive, mine: viewMine, lessons: viewLessons, learn: viewLearn };
 function render() {
   if (demo) { demo.destroy(); demo = null; }
   $('#view').innerHTML = VIEWS[view]();
-  document.body.classList.toggle('no-tabs', ['practice', 'learn', 'drive'].includes(view));
+  document.body.classList.toggle('no-tabs', ['practice', 'learn', 'drive', 'mine'].includes(view));
   document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === view));
   const n = Paper.unsaved(S).length;
   $('#tab-badge').hidden = !n;
@@ -853,6 +953,7 @@ function back() {
   else if (!$('#viewer').hidden) closeViewer();
   else if (view === 'drive') show(driveFrom);
   else if (view === 'learn') show(learnFrom);
+  else if (view === 'mine') show('today');
   else if (view === 'practice' && session() && session().running) act.pause();
   else if (view === 'today' || (view === 'practice' && session())) PhoneBackend.leave().catch(() => {});
   else show('today');
@@ -905,11 +1006,17 @@ const act = {
   draw: () => draw(),
   'copy-open': (d) => {
     const x = copyInfo(d.id);
-    openViewer(PhoneBackend.driveSrc('copy', d.id), `${esc(x.name)}<br><span class="muted">${esc(x.folder)}</span>`, `<button class="primary" data-action="copy-pick" data-id="${esc(d.id)}">この絵を描く</button>`);
+    openViewer(copySrc(d.id), `${esc(x.name)}<br><span class="muted">${esc(x.folder)}</span>`, `<button class="primary" data-action="copy-pick" data-id="${esc(d.id)}">この絵を描く</button>`);
   },
-  'copy-zoom': (d) => openViewer(PhoneBackend.driveSrc('copy', d.id), esc(copyInfo(d.id).name)),
+  'copy-zoom': (d) => openViewer(copySrc(d.id), esc(copyInfo(d.id).name)),
   'copy-pick': (d) => pickCopy(d.id),
   'copy-none': () => pickCopy(''),
+  mine: () => { addNote = ''; mineLimit = 30; show('mine'); },
+  'mine-close': () => show('today'),
+  'mine-add': () => addMine(),
+  'mine-more': () => { mineLimit += 30; refresh(); },
+  'mine-open': (d) => openViewer(copySrc(d.id), esc(copyInfo(d.id).name), `<button data-action="mine-drop" data-id="${esc(d.id)}">この絵を外す</button>`),
+  'mine-drop': (d) => dropMine(d.id),
   zoom: (d, el, ev) => zoom(ev),
   'viewer-close': () => closeViewer(),
   media: (d) => { D.media = d.media; D.limit = 40; refresh(); },
@@ -926,7 +1033,7 @@ const act = {
   shared: () => readShared().then(() => readRoots(S.drive.roots)),
   use: (d, el) => setUse(el.closest('.folder').dataset.id, d.use),
   fill: () => fill(true).then(() => { if (!D.fill) toast('スマホに置き終わりました'); }),
-  forget: () => sheet(`<h2 style="margin:0">つなぐのをやめますか？</h2><p>このスマホの中の鍵と、模写の絵の写しを消します。ドライブの絵と、練習の記録は消えません。</p>
+  forget: () => sheet(`<h2 style="margin:0">つなぐのをやめますか？</h2><p>このスマホの中の鍵と、フォルダから読んだ模写の絵の写しを消します。自分で足した絵、ドライブの絵、練習の記録は消えません。</p>
     <div class="two"><button data-action="sheet-close">戻る</button><button class="primary" data-action="forget-ok">やめる</button></div>`),
   'forget-ok': () => forgetDrive(),
   learn: (d) => { if (view !== 'learn') learnFrom = view; learnId = d.id; show('learn'); },

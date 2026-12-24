@@ -6,6 +6,7 @@
 // 記録（S）に足すもの
 //   S.drive.roots … 使うフォルダ [{ id, name, owner, use: 'works' | 'copy' }]
 //   S.drive.off   … くじに入れない絵師ごとのフォルダ（"フォルダの id/名前"）
+//   S.mine        … スマホのファイル選びで足した模写の絵 { id: { name, at（足した時刻） } }
 //   S.studies     … 模写した絵 { id: { name, copies, last } }
 //   days[日].copy_offer・copy_rerolls・copy_pick … 今日の候補・引き直した回数・選んだ絵（どれも絵の id）
 
@@ -73,6 +74,16 @@ const Drive = (() => {
     return out;
   }
 
+  /** ファイル選びで足した絵（くじに入れる形。新しく足した順）。いつもスマホの中にある */
+  const MINE = '足した絵';
+  const mineItems = (S) => Object.entries(S.mine).sort((a, b) => b[1].at - a[1].at)
+    .map(([id, x]) => ({ path: id, rel: `${MINE}/${nameOf(x.name)}`, folder: MINE, name: nameOf(x.name) }));
+  /** 記録とスマホの中の絵（ids）を合わせる。絵が無いものは記録から外し、記録に無い絵は足す */
+  function syncMine(S, ids, now) {
+    for (const id of Object.keys(S.mine)) if (!ids.includes(id)) delete S.mine[id];
+    for (const id of ids) if (!S.mine[id]) S.mine[id] = { name: '名前の無い絵', at: now };
+  }
+
   /** 電波が無いとき用に、スマホに置いておく枚数（1枚およそ 0.3MB） */
   const KEEP = 100;
   /**
@@ -110,7 +121,7 @@ const Drive = (() => {
     return true;
   }
 
-  return { KEEP, isImage, dateFromName, works, byDate, roots, groups, copyItems, keepPlan, markCopied };
+  return { KEEP, isImage, dateFromName, works, byDate, roots, groups, copyItems, mineItems, syncMine, keepPlan, markCopied };
 })();
 
 if (typeof module !== 'undefined') module.exports = Drive;

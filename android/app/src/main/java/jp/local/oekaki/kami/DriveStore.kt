@@ -8,6 +8,7 @@ import android.graphics.Color
 import android.graphics.ImageDecoder
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.Uri
 import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
@@ -15,7 +16,9 @@ import android.util.AtomicFile
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
+import java.security.DigestInputStream
 import java.security.KeyStore
+import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -28,7 +31,7 @@ import org.json.JSONObject
 private class BadImage : Exception()
 
 /**
- * ドライブから読んだもののスマホの中の置き場所：鍵（暗号化）・一覧・絵の写し。
+ * 絵のスマホの中の置き場所：自分で選んで足した模写の絵と、ドライブから読んだもの（鍵（暗号化）・一覧・絵の写し）。
  * どれもギャラリーに出ない、自動バックアップにも入らない場所に置く。
  */
 class DriveStore(private val c: Context) {
@@ -36,6 +39,8 @@ class DriveStore(private val c: Context) {
   private val keyFile = AtomicFile(File(dir, "key"))
   /** 模写の絵の写し（電波が無くても使う。どれを残すかは画面側が決める） */
   private val kept = File(dir, "copy").apply { mkdirs() }
+  /** ファイル選びで足した模写の絵の写し（つなぐのをやめても残す） */
+  private val mine = File(c.noBackupFilesDir, "mine").apply { mkdirs() }
   /** 作品の見本と、開いた絵（足りなくなったら Android が消してよい） */
   private val seen = File(c.cacheDir, "drive").apply { mkdirs() }
   private var drive: Drive? = null
@@ -107,7 +112,31 @@ class DriveStore(private val c: Context) {
   }
 
   // ---------- 絵 ----------
-  fun keptIds() = JSONArray(kept.list().orEmpty().filter { it.endsWith(JPG) }.map { it.removeSuffix(JPG) }.sorted())
+  private fun ids(dir: File) = JSONArray(dir.list().orEmpty().filter { it.endsWith(JPG) }.map { it.removeSuffix(JPG) }.sorted())
+  fun keptIds() = ids(kept)
+  fun mineIds() = ids(mine)
+  /**
+   * ファイル選びで選んだ絵を、縮めて写す → 絵の id（開けない絵なら ''）。
+   * id は中身から作るので、同じ絵を選び直しても増えず、模写した記録も続く
+   */
+  fun addMine(uri: Uri): String {
+    val raw = File.createTempFile("pick", ".raw", seen)
+    try {
+      val sum = MessageDigest.getInstance("SHA-256")
+      DigestInputStream(c.contentResolver.openInputStream(uri) ?: throw IOException("開けません"), sum).use { a -> raw.outputStream().use { a.copyTo(it) } }
+      val id = "my-" + sum.digest().take(16).joinToString("") { "%02x".format(it) }
+      make(File(mine, id + JPG)) { save(raw, BIG, it) }
+      return id
+    } catch (_: BadImage) {
+      return ""
+    } finally {
+      raw.delete()
+    }
+  }
+  fun dropMine(id: String) {
+    File(mine, Drive.checkId(id) + JPG).delete()
+    File(seen, "s-$id$JPG").delete()
+  }
   fun drop(id: String) { File(kept, Drive.checkId(id) + JPG).delete() }
   /** 模写の絵を、縮めてスマホに置く → 置けたか（開けない絵・消された絵なら false。通信の失敗は例外） */
   fun keep(id: String): Boolean = try {
@@ -118,7 +147,7 @@ class DriveStore(private val c: Context) {
   }
 
   /**
-   * 画面の <img> に渡す絵。"copy/…" 置いてある模写の絵、"small/…" 見本、"big/…" 開いたときの絵。無ければ null。
+   * 画面の <img> に渡す絵。"mine/…" 自分で足した模写の絵（"mine-small/…" はその見本）、"copy/…" 置いてあるドライブの模写の絵、"small/…" 見本、"big/…" 開いたときの絵。無ければ null。
    * うしろに /thumb … このスマホでは開けない形式（PSD）。ドライブの見本だけを使い、元のファイルは受け取らない
    */
   fun image(path: String): File? {
@@ -128,6 +157,8 @@ class DriveStore(private val c: Context) {
     val only = p.getOrNull(2) == "thumb"
     val name = Drive.checkId(id) + JPG
     return when (kind) {
+      "mine" -> File(mine, name).takeIf { it.exists() }
+      "mine-small" -> File(mine, name).takeIf { it.exists() }?.let { from -> make(File(seen, "s-$name")) { save(from, SMALL, it) } }
       "copy" -> File(kept, name).takeIf { it.exists() }
       "small" -> make(File(seen, "s-$name")) { if (!drive().thumb(id, SMALL, it)) { needOpen(only); shrink(id, SMALL, it) } }
       "big" -> File(kept, name).takeIf { it.exists() } ?: make(File(seen, "b-$name")) { if (only) needOpen(!drive().thumb(id, BIG, it)) else bigTo(id, it) }
@@ -146,14 +177,18 @@ class DriveStore(private val c: Context) {
     val raw = File(to.path + ".raw")
     try {
       drive().download(id, raw)
-      val bmp = try { decode(raw, px) } catch (_: IOException) { throw BadImage() }
-      to.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 88, it) }
-      bmp.recycle()
-    } catch (_: OutOfMemoryError) {
-      throw BadImage()
+      save(raw, px, to)
     } finally {
       raw.delete()
     }
+  }
+  /** 絵のファイルを縮めて JPG にする */
+  private fun save(from: File, px: Int, to: File) = try {
+    val bmp = try { decode(from, px) } catch (_: IOException) { throw BadImage() }
+    if (!to.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 88, it) }) throw IOException("絵を書けませんでした")
+    bmp.recycle()
+  } catch (_: OutOfMemoryError) {
+    throw BadImage()
   }
   /** 長い辺が px 以下になるように開く。透明なところは白にする */
   private fun decode(f: File, px: Int): Bitmap {
@@ -194,7 +229,7 @@ class DriveStore(private val c: Context) {
   fun trim() {
     var left = SEEN_MAX
     seen.listFiles().orEmpty().sortedByDescending { it.lastModified() }.forEach { left -= it.length(); if (left < 0) it.delete() }
-    kept.listFiles().orEmpty().filter { !it.name.endsWith(JPG) }.forEach { it.delete() }
+    listOf(kept, mine).flatMap { it.listFiles().orEmpty().toList() }.filter { !it.name.endsWith(JPG) }.forEach { it.delete() }
   }
 
   /** { online, metered }（metered … モバイル通信など、使いすぎに気をつけるとき） */
