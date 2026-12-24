@@ -53,6 +53,25 @@ const PhoneBackend = (() => {
       /** お知らせを出してよいか聞く（もう答えてあれば聞かない）→ 出せるか */
       askNotify: async () => (await call('ask_notify')).ok,
       buzz: () => call('buzz'),
+      // ---- Google ドライブを読む（鍵は渡ってこない） ----
+      /** { email（フォルダを共有してもらうアドレス。つないでいなければ ''）, kept: スマホに置いてある模写の絵の id } */
+      driveStatus: () => call('drive_status'),
+      /** { online, metered（モバイル通信など） } */
+      driveNet: () => call('drive_net'),
+      /** 鍵のファイルを選んでもらう → email（やめたら ''） */
+      driveKey: async () => (await call('drive_key')).email,
+      /** 鍵・一覧・絵の写しを消す */
+      driveForget: () => call('drive_forget'),
+      /** 共有してもらったフォルダ → [{ id, name, owner }] */
+      driveShared: async () => (await call('drive_shared')).folders,
+      /** フォルダの中の一覧 → { at（読んだ時刻。まだなら 0）, files }。fresh … ドライブから読み直す */
+      driveList: (root, fresh) => call('drive_list', { root, fresh }),
+      /** 模写の絵を、縮めてスマホに置く → 置けたか（開けない絵・消された絵なら false。電波が無ければ失敗） */
+      driveKeep: async (file) => (await call('drive_keep', { file })).kept,
+      /** スマホに置いた絵を消す */
+      driveDrop: (files) => call('drive_drop', { files }),
+      /** kind … 'copy'（置いてある模写の絵）・'small'（見本）・'big'（大きく見る）。thumb … ドライブの見本だけを使う（PSD） */
+      driveSrc: (kind, id, thumb = false) => `/drive/${kind}/${encodeURIComponent(id)}${thumb ? '/thumb' : ''}`,
       leave: () => call('leave'),
     };
   }
@@ -77,6 +96,15 @@ const PhoneBackend = (() => {
     bells: async () => {},
     askNotify: async () => false,
     buzz: async () => {},
+    driveStatus: async () => ({ email: '', kept: [] }),
+    driveNet: async () => ({ online: false, metered: false }),
+    driveKey: appOnly,
+    driveForget: async () => {},
+    driveShared: appOnly,
+    driveList: async () => ({ at: 0, files: [] }),
+    driveKeep: appOnly,
+    driveDrop: async () => {},
+    driveSrc: () => '',
     leave: async () => {},
   };
 })();

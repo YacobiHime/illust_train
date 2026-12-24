@@ -17,6 +17,7 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.widget.TextView
 import androidx.activity.ComponentActivity
@@ -24,6 +25,7 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.addCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts.OpenDocument
 import androidx.activity.result.contract.ActivityResultContracts.RequestPermission
 import androidx.activity.result.contract.ActivityResultContracts.StartIntentSenderForResult
 import androidx.core.app.NotificationManagerCompat
@@ -40,13 +42,14 @@ import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
 import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
 import java.io.File
 import java.io.FileNotFoundException
+import java.util.concurrent.Executors
 import org.json.JSONArray
 import org.json.JSONObject
 
 /**
  * 画面（src/phone.html）を出す入れ物。画面だけではできないことを受け持つ：
- * 書類スキャン、Drive アプリへの受け渡し、記録の保存、離れている間のお知らせ。
- * やり取りの形は src/phone-backend.js と合わせる。Drive には書き込まない。
+ * 書類スキャン、Drive アプリへの受け渡し、ドライブの絵、記録の保存、離れている間のお知らせ。
+ * やり取りの形は src/phone-backend.js と合わせる。ドライブからは、共有してもらったフォルダを読むだけ（Drive.kt・DriveStore.kt）。書き込みはしない。
  */
 class MainActivity : ComponentActivity() {
   private lateinit var web: WebView
@@ -62,6 +65,22 @@ class MainActivity : ComponentActivity() {
 
   private var scanReply: ((JSONObject) -> Unit)? = null
   private var notifyReply: ((JSONObject) -> Unit)? = null
+
+  /** ドライブを読む仕事（通信するので、画面とは別のところで） */
+  private val drive by lazy { DriveStore(applicationContext) }
+  private val io = Executors.newFixedThreadPool(3)
+  private var keyReply: ((JSONObject) -> Unit)? = null
+  private val pickKey = registerForActivityResult(OpenDocument()) { uri ->
+    val done = keyReply
+    keyReply = null
+    if (uri == null) done?.invoke(JSONObject().put("email", ""))
+    else background(done ?: {}) {
+      val text = contentResolver.openInputStream(uri)?.use { a ->
+        ByteArray(KEY_MAX).let { b -> var n = 0; while (n < b.size) { val r = a.read(b, n, b.size - n); if (r < 0) break; n += r }; b.decodeToString(0, n) }
+      }.orEmpty()
+      JSONObject().put("email", drive.connect(text))
+    }
+  }
 
   private val askNotify = registerForActivityResult(RequestPermission()) { ok ->
     notifyReply?.invoke(JSONObject().put("ok", ok))
@@ -123,6 +142,12 @@ class MainActivity : ComponentActivity() {
     }
   }
 
+  /** 時間のかかる仕事を別のところでして、返事は画面のほうへ戻す */
+  private fun background(done: (JSONObject) -> Unit, work: () -> JSONObject) = io.execute {
+    val r = try { work() } catch (e: Exception) { JSONObject().put("error", Drive.reason(e)) }
+    runOnUiThread { if (!isDestroyed) done(r) }
+  }
+
   private fun handle(q: JSONObject, done: (JSONObject) -> Unit) {
     val ok = JSONObject()
     when (q.getString("cmd")) {
@@ -178,6 +203,18 @@ class MainActivity : ComponentActivity() {
         getSystemService(Vibrator::class.java)?.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 180, 120, 180), -1))
         done(ok)
       }
+      "drive_status" -> background(done) { ok.put("email", drive.email()).put("kept", drive.keptIds()) }
+      "drive_net" -> done(drive.net())
+      "drive_key" -> { keyReply = done; pickKey.launch(arrayOf("*/*")) }
+      "drive_forget" -> background(done) { drive.forget(); ok }
+      "drive_shared" -> background(done) { ok.put("folders", drive.shared()) }
+      "drive_list" -> background(done) { if (q.getBoolean("fresh")) drive.readList(q.getString("root")) else drive.oldList(q.getString("root")) }
+      "drive_keep" -> background(done) { ok.put("kept", drive.keep(q.getString("file"))) }
+      "drive_drop" -> background(done) {
+        val a = q.getJSONArray("files")
+        for (i in 0 until a.length()) drive.drop(a.getString(i))
+        ok
+      }
       "leave" -> { moveTaskToBack(true); done(ok) }
       else -> throw Exception("知らない頼みごとです")
     }
@@ -200,8 +237,15 @@ class MainActivity : ComponentActivity() {
     // Drive アプリに渡した写しは、送り終わるのを待って1週間残す
     outbox.listFiles()?.filter { System.currentTimeMillis() - it.lastModified() > 7L * 24 * 3600 * 1000 }?.forEach { it.deleteRecursively() }
 
+    io.execute { drive.trim() }
+
     val loader = WebViewAssetLoader.Builder()
       .addPathHandler("/scans/", WebViewAssetLoader.InternalStoragePathHandler(this, scans))
+      .addPathHandler("/drive/") { path ->
+        // 画面とは別のところで呼ばれるので、ここで通信してよい
+        val f = try { drive.image(path) } catch (_: Exception) { null }
+        if (f == null) WebResourceResponse(null, null, null) else WebResourceResponse("image/jpeg", null, f.inputStream())
+      }
       .addPathHandler("/", WebViewAssetLoader.AssetsPathHandler(this))
       .build()
     web = WebView(this)
@@ -253,6 +297,7 @@ class MainActivity : ComponentActivity() {
 
   override fun onDestroy() {
     super.onDestroy()
+    io.shutdown()
     if (!::web.isInitialized) return
     (web.parent as? ViewGroup)?.removeView(web)
     web.destroy()
@@ -260,6 +305,8 @@ class MainActivity : ComponentActivity() {
 
   private companion object {
     const val HOST = "appassets.androidplatform.net"
+    /** 鍵のファイルは 3KB くらい。まちがえて大きなファイルを選んでも、全部は読まない */
+    const val KEY_MAX = 64 * 1024
     const val DRIVE = "com.google.android.apps.docs"
   }
 }

@@ -37,6 +37,9 @@ dependencies {
   implementation("androidx.activity:activity-ktx:1.10.1")
   implementation("androidx.webkit:webkit:1.14.0")
   implementation("com.google.android.gms:play-services-mlkit-document-scanner:16.0.0")
+  testImplementation("junit:junit:4.13.2")
+  testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
+  testImplementation("org.json:json:20240303")
 }
 
 // 画面は PC 版と同じ src/ のファイルを使う。phone.html と、そこから読み込んでいるものだけを APK に入れる

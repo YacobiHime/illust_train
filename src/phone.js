@@ -1,6 +1,6 @@
 'use strict';
-// スマホ版（紙で練習）の画面。計算は plan.js・session.js・paper.js、入れ物とのやり取りは phone-backend.js。
-// 画面は4つ：今日・レッスン・紙（スキャンして残す）・練習中。押したときの動きは data-action で決める。
+// スマホ版（紙で練習）の画面。計算は plan.js・session.js・paper.js・drive.js、入れ物とのやり取りは phone-backend.js。
+// 画面：今日・レッスン・紙（スキャンして残す）・作品（ドライブの絵）・練習中・ドライブとつなぐ。押したときの動きは data-action で決める。
 
 const $ = (q) => document.querySelector(q);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -11,7 +11,7 @@ const MIN = 60000;
 let S = {
   task: 'l0-read', task_set: false, days: {}, ex_progress: {}, scans: [], session: null,
   // sending … Drive アプリに渡して、保存できたかをまだ聞いていない紙
-  sending: [], settings: { plan_min: Plan.DEFAULT_MIN, sound: true },
+  sending: [], drive: { roots: [], off: [] }, studies: {}, settings: { plan_min: Plan.DEFAULT_MIN, sound: true },
 };
 let todayKey = Habit.dateKey(new Date());
 let view = 'today';
@@ -27,6 +27,12 @@ let notifyOk = null;
 /** 「離れていた間も描いていた？」を聞いているときの { until, max } */
 let away = null;
 let scanning = false;
+/**
+ * ドライブから読んだもの（記録には入れない）。email … つないでいるアドレス、lists … { フォルダの id: 一覧 }、at … 読んだ時刻、
+ * kept … スマホに置いてある模写の絵、bad … 開けなかった絵（くじに入れない）、shared … 共有されたフォルダ（まだ読んでいなければ null）、reading … 読んでいるところ、fill … 絵を置いているところ
+ */
+const D = { email: '', lists: {}, at: {}, kept: new Set(), bad: new Set(), shared: null, reading: false, fill: null, error: '', media: 'all', limit: 40 };
+let drawing = false;
 
 const session = () => (S.session && !S.session.finished ? S.session : null);
 const task = () => Paper.current(S, ALL_EX);
@@ -81,6 +87,7 @@ function chime(last) {
 }
 
 // ---------- 今日のメニュー ----------
+const COPY_TITLE = '分析模写';
 let menuKey = '';
 let menu = [];
 /** 今日のメニュー（同じ条件なら同じもの。ウォームアップは「引き直す」まで変えない） */
@@ -91,7 +98,7 @@ function buildMenu() {
   if (!rec.warmup_picks.length || rec.warmup_picks.some((id) => id === t.id || !cands.includes(id))) {
     rec.warmup_picks = Plan.pickWarmups(cands, t.id);
   }
-  const key = JSON.stringify([todayKey, S.task, S.settings.plan_min, freeOnly, rec.warmup_picks, rec.checks.warmup]);
+  const key = JSON.stringify([todayKey, S.task, S.settings.plan_min, freeOnly, rec.warmup_picks, rec.checks.warmup, !!rec.copy_pick]);
   if (key === menuKey) return menu;
   menuKey = key;
   const plan = FREE_PLAN[Habit.parseKey(todayKey).getDay()];
@@ -103,7 +110,8 @@ function buildMenu() {
     more: rec.checks.warmup, // ウォームアップが済んだ日の2回目は、課題から
     warmups: rec.warmup_picks.map((id) => EX[id]),
     task: { id: t.id, name: t.name, desc: t.desc, lessonTitle: t.lesson.title, learned: true, drawing: !!t.goal },
-    free: ready ? plan : FREE_BASIC,
+    // 模写する絵を選んだ日は、自由描きの時間に模写する
+    free: rec.copy_pick ? { title: COPY_TITLE, desc: COPY_DESC } : ready ? plan : FREE_BASIC,
     memoryDue: 0,
     headDay: false,
   }).map((it) => ({ ...it, desc: Paper.text(it.desc) }));
@@ -156,9 +164,93 @@ function viewToday() {
       <ol class="plan">${list}</ol>
       <div class="chips">${has('warmup') ? '<button class="link" data-action="reroll">ウォームアップを引き直す</button>' : ''}${has('drawabox') ? '<button class="link" data-action="tab" data-tab="lessons">課題を変える</button>' : ''}</div>
     </div>
+    ${copyCard()}
     <div class="card"><h3>用意するもの</h3><p>${Paper.NEEDS}</p></div>
     <button class="primary big" data-action="start">始める</button>
     <label class="toggle"><input type="checkbox" data-change="sound" ${S.settings.sound ? 'checked' : ''}>区切りで音を鳴らす（オフなら振動だけ）</label>`;
+}
+
+// ---------- 模写する絵 ----------
+const copyItems = () => Drive.copyItems(S, D.lists).filter((i) => !D.bad.has(i.path));
+/** 一覧から無くなった絵でも、名前は出せるように */
+const copyInfo = (id) => copyItems().find((i) => i.path === id) || { path: id, name: (S.studies[id] || {}).name || '', folder: '' };
+function copyCard() {
+  const d = Paper.day(S, todayKey);
+  const offer = d.copy_offer || [];
+  if (!D.email || !Drive.roots(S, 'copy').length) {
+    return PhoneBackend.isApp ? `<div class="card row"><div><h3>模写する絵</h3><span class="muted">Google ドライブのフォルダから引けます</span></div><button class="small" data-action="drive">つなぐ</button></div>` : '';
+  }
+  if (!offer.length) {
+    const n = copyItems().length;
+    return `<div class="card row"><div><h3>模写する絵</h3><span class="muted">${n ? `選んだフォルダの${n}枚から3枚` : D.reading ? 'フォルダを読んでいます…' : 'フォルダに絵が見つかりません'}</span></div>
+      <button class="small" data-action="${n ? 'draw' : 'drive'}" ${drawing ? 'disabled' : ''}>${drawing ? '引いています…' : n ? '引く' : 'フォルダを見る'}</button></div>`;
+  }
+  const again = (d.copy_rerolls || 0) < Study.REROLLS_PER_DAY;
+  return `<div class="card"><h3>模写する絵</h3><p class="muted">${d.copy_pick ? '自由描きの時間に、この絵を模写します' : '1枚選ぶと、自由描きの時間に出ます'}</p>
+    <div class="tiles copy">${offer.map((id) => `<button data-action="copy-open" data-id="${esc(id)}" class="${id === d.copy_pick ? 'on' : ''}" aria-label="${esc(copyInfo(id).name)}"><img src="${esc(PhoneBackend.driveSrc('copy', id))}" alt=""></button>`).join('')}</div>
+    <div class="chips">${again ? `<button class="link" data-action="draw" ${drawing ? 'disabled' : ''}>${drawing ? '引いています…' : '引き直す（今日1回だけ）'}</button>` : ''}${d.copy_pick ? '<button class="link" data-action="copy-none">模写しない</button>' : ''}</div></div>`;
+}
+/** 3枚引く。電波が無ければ、スマホに置いてある絵から */
+async function draw() {
+  if (drawing) return;
+  drawing = true;
+  refresh();
+  const day = todayKey;
+  const d = Paper.day(S, day);
+  const old = d.copy_offer || [];
+  const make = (items) => Study.makeOffer(items, S, day, { exclude: old });
+  let offer = [];
+  let off = !(await PhoneBackend.driveNet().catch(() => ({}))).online;
+  if (!off) {
+    try {
+      // 開けない絵が混じっていたら、それを外して引き直す
+      let ok = false;
+      for (let i = 0; i < 5 && !ok; i++) {
+        offer = make(copyItems());
+        ok = (await Promise.all(offer.map(keepOne))).every(Boolean);
+      }
+      if (!ok) offer = offer.filter((id) => D.kept.has(id));
+    } catch (e) {
+      off = true;
+    }
+  }
+  if (off) offer = make(copyItems().filter((i) => D.kept.has(i.path)));
+  drawing = false;
+  if (!offer.length) {
+    refresh();
+    toast(off ? '電波が無く、スマホに置いてある絵もありません。電波のあるところで、もう一度引いてください' : '開ける絵が見つかりませんでした');
+    return;
+  }
+  if (old.length) d.copy_rerolls = (d.copy_rerolls || 0) + 1;
+  d.copy_offer = offer;
+  if (!offer.includes(d.copy_pick)) d.copy_pick = '';
+  save();
+  if (view === 'today') refresh();
+  if (off) toast('電波が無いので、スマホに置いてある絵から引きました');
+}
+function pickCopy(id) {
+  Paper.day(S, todayKey).copy_pick = id;
+  save();
+  closeViewer();
+  if (view === 'today') refresh();
+}
+/** 練習の項目で模写する絵の id（その日に選んだもの） */
+const copyOf = (s, it) => (it.kind === 'free' && it.freeTitle === COPY_TITLE ? (S.days[s.day] || {}).copy_pick || '' : '');
+function copyHtml(id) {
+  const x = copyInfo(id);
+  const flat = x.folder.replace(/\s/g, '');
+  const point = COPY_POINTS.find((c) => c.names.some((n) => flat.includes(n)));
+  return `<div class="card fig"><button class="copy-img" data-action="copy-zoom" data-id="${esc(id)}" aria-label="大きく見る"><img src="${esc(PhoneBackend.driveSrc('copy', id))}" alt="模写する絵"></button>
+    <p class="muted center">押すと大きく見られます</p></div>
+    ${point ? `<div class="card"><h3>この絵で見るところ</h3><p>${esc(point.points)}</p></div>` : ''}`;
+}
+/** 描いた分を記録に入れる。模写の絵を1分以上描いていたら、模写した絵として数える */
+function record(s) {
+  Paper.record(S, s);
+  s.items.forEach((it, i) => {
+    const id = copyOf(s, it);
+    if (id && s.got[i] >= MIN) Drive.markCopied(S, id, copyInfo(id).name, s.day);
+  });
 }
 
 // ---------- お手本の図 ----------
@@ -187,6 +279,8 @@ function viewPractice() {
   const it = s.items[s.idx];
   const nx = s.items[s.idx + 1];
   const id = figOf(it);
+  const copy = copyOf(s, it);
+  const desc = copy ? it.desc.replace('模写する絵は、Drive アプリや本など、見やすいもので開く。', '') : it.desc;
   return `<div class="practice">
     <div class="side">
       <div class="bar">${s.items.map((x) => `<i class="k-${x.key}" style="flex:${x.min}"></i>`).join('')}</div>
@@ -197,8 +291,8 @@ function viewPractice() {
       <button class="link" data-action="finish" id="finish" style="width:100%">ここで終える</button>
     </div>
     <div class="main">
-      ${figHtml(id)}
-      <div class="card"><h3>やること</h3><p>${esc(it.desc)}</p></div>
+      ${copy ? copyHtml(copy) : figHtml(id)}
+      <div class="card"><h3>やること</h3><p>${esc(desc)}</p></div>
       ${notesHtml(id)}
       ${it.exId ? `<button class="small" style="width:100%" data-action="learn" data-id="${it.exId}">${it.exId === 'l0-read' ? '要点を学ぶ' : '要点とやり方を読む'}</button>` : ''}
       <div class="card"><h3>紙のルール</h3><p>${Paper.RULES}</p></div>
@@ -274,7 +368,7 @@ function endSession() {
 /** 項目が進んだ・止まったあと：記録に入れて、画面と入れ物に伝える */
 function afterChange(ended, { quiet = false } = {}) {
   const s = S.session;
-  Paper.record(S, s);
+  record(s);
   if (ended.length && !quiet) chime(s.finished);
   tellNative();
   saveNow();
@@ -296,7 +390,7 @@ function step({ quiet = false } = {}) {
   if (ended.length) afterChange(ended, { quiet });
   else if (now - lastSave > 10000) {
     lastSave = now;
-    Paper.record(S, s);
+    record(s);
     save();
   }
 }
@@ -305,7 +399,7 @@ function closeStale() {
   const s = session();
   if (!s || s.running || s.day === todayKey) return;
   Session.end(s);
-  Paper.record(S, s);
+  record(s);
   save();
 }
 function loop() {
@@ -466,6 +560,215 @@ async function copyName() {
   }
 }
 
+// ---------- ドライブを読む ----------
+/** 起動したとき：前に読んだ一覧を出し、古くなっていたら読み直す */
+async function loadDrive() {
+  const s = await PhoneBackend.driveStatus();
+  D.email = s.email;
+  D.kept = new Set(s.kept);
+  if (!D.email) return;
+  await Promise.all(S.drive.roots.map(async (r) => take(r.id, await PhoneBackend.driveList(r.id, false))));
+  if (view === 'today' || view === 'works') refresh();
+  await readOld();
+}
+function take(id, r) {
+  D.lists[id] = r.files;
+  D.at[id] = r.at;
+}
+/** 作品は10分、模写のフォルダは1日たったら読み直す。電波が無ければ、前に読んだもののまま */
+async function readOld() {
+  if (!D.email) return;
+  const old = S.drive.roots.filter((r) => Date.now() - (D.at[r.id] || 0) > (r.use === 'works' ? 10 : 24 * 60) * MIN);
+  if (!old.length || !(await PhoneBackend.driveNet()).online) { fill(); return; }
+  await readRoots(old);
+}
+async function readRoots(list) {
+  if (D.reading || !list.length) return;
+  D.reading = true;
+  D.error = '';
+  redrawDrive();
+  for (const r of list) {
+    try {
+      take(r.id, await PhoneBackend.driveList(r.id, true));
+    } catch (e) {
+      D.error = `「${r.name}」：${e.message}`;
+    }
+  }
+  D.reading = false;
+  redrawDrive();
+  fill();
+}
+/** ドライブの中身が出ている画面だけ描き直す */
+function redrawDrive() {
+  if (['today', 'works', 'drive'].includes(view) && !demo) refresh();
+}
+/** 模写の絵をスマホに置く → 置けたか（電波が無ければ失敗） */
+async function keepOne(id) {
+  if (D.kept.has(id)) return true;
+  const ok = await PhoneBackend.driveKeep(id);
+  (ok ? D.kept : D.bad).add(id);
+  return ok;
+}
+/** 電波が無いとき用の絵を、スマホに置く。モバイル通信のときは、押したときだけ（force） */
+async function fill(force = false) {
+  if (D.fill || !D.email || !Drive.roots(S, 'copy').length) return;
+  const { get, drop } = Drive.keepPlan(copyItems(), S, todayKey, [...D.kept]);
+  if (!get.length && !drop.length) return;
+  const net = await PhoneBackend.driveNet();
+  if (D.fill || !net.online || (net.metered && !force)) return;
+  D.fill = { n: 0, all: get.length };
+  let miss = 0;
+  for (const id of get) {
+    try {
+      await keepOne(id);
+    } catch (_) {
+      if (++miss >= 3) break; // 電波が切れたときなど。次に開いたときに続ける
+    }
+    D.fill.n += 1;
+    if (view === 'drive') refresh();
+  }
+  // 新しい絵を置けた分だけ、いらなくなった絵を消す
+  if (drop.length && miss < 3) {
+    await PhoneBackend.driveDrop(drop).then(() => drop.forEach((id) => D.kept.delete(id))).catch(() => {});
+  }
+  D.fill = null;
+  redrawDrive();
+}
+
+const HOW_DRIVE = [
+  '描いた絵を残すアカウントとは別の Google アカウントで、Google Cloud（console.cloud.google.com）を開き、プロジェクトを作る',
+  '「API とサービス」→「ライブラリ」で「Google Drive API」を有効にする',
+  '「IAM と管理」→「サービス アカウント」で1つ作る（役割は付けない）',
+  'そのサービス アカウントの「キー」→「鍵を追加」→「新しい鍵を作成」→ JSON。できたファイルをこのスマホに置く',
+];
+const useName = { works: '作品', copy: '模写' };
+function viewDrive() {
+  const head = '<header><button class="small" data-action="drive-close">← 戻る</button></header><h1>Google ドライブとつなぐ</h1>';
+  const err = D.error ? `<div class="card note"><p>${esc(D.error)}</p></div>` : '';
+  if (!D.email) {
+    return `${head}${err}
+      <p>共有したフォルダだけを読みます。書き込みはしません。用意は1回だけで、PC のほうが楽です。</p>
+      <div class="card"><h3>用意すること</h3><ol>${HOW_DRIVE.map((t) => `<li>${esc(t)}</li>`).join('')}</ol></div>
+      <button class="primary big" data-action="drive-key" ${D.reading ? 'disabled' : ''}>${D.reading ? '確かめています…' : '鍵のファイル（JSON）を選ぶ'}</button>
+      <p class="muted">鍵はこのスマホの中に暗号化して置きます。つないだあとは、ダウンロードに残った元のファイルを消してください。</p>`;
+  }
+  const used = Object.fromEntries(S.drive.roots.map((r) => [r.id, r]));
+  const list = [...(D.shared || []), ...S.drive.roots.filter((r) => !(D.shared || []).some((f) => f.id === r.id))];
+  const row = (f) => {
+    const r = used[f.id];
+    const n = D.lists[f.id] ? (r && r.use === 'works' ? Drive.works(D.lists[f.id]) : D.lists[f.id].filter(Drive.isImage)).length : 0;
+    const gs = r && r.use === 'copy' ? Drive.groups(S, r, D.lists[f.id]) : [];
+    return `<div class="card folder" data-id="${esc(f.id)}"><h3>${esc(f.name)}</h3><p class="muted">${esc(f.owner)}${r && D.at[f.id] ? `・${n}枚` : ''}</p>
+      <div class="chips">${['works', 'copy', ''].map((u) => `<button data-action="use" data-use="${u}" class="${u === (r ? r.use : '') ? 'on' : ''}">${useName[u] || '使わない'}</button>`).join('')}</div>
+      ${gs.length ? `<details><summary>くじに入れるフォルダ（${gs.filter((g) => g.on).length}/${gs.length}）</summary>${gs.map((g) => `<label class="toggle"><input type="checkbox" data-change="group" data-key="${esc(g.key)}" ${g.on ? 'checked' : ''}>${esc(g.name)} <span class="muted">${g.count}枚</span></label>`).join('')}</details>` : ''}</div>`;
+  };
+  const copy = Drive.roots(S, 'copy').length;
+  return `${head}${err}
+    <div class="card"><h3>フォルダを共有する</h3><p>PC かスマホの Drive で、読ませたいフォルダを、このアドレスに「閲覧者」で共有します。持ち主のアカウントが違うフォルダも、それぞれから共有できます。</p>
+      <p class="file">${esc(D.email)}</p><button class="small" data-action="email-copy" style="margin-top:8px">アドレスをコピー</button></div>
+    <div class="row"><h2 style="margin:0">共有されたフォルダ</h2><button class="small" data-action="shared" ${D.reading ? 'disabled' : ''}>${D.reading ? '読んでいます…' : '読み込み直す'}</button></div>
+    ${list.length ? list.map(row).join('') : `<p class="muted">${D.shared ? 'まだありません。共有してから「読み込み直す」を押してください（出るまで少しかかることがあります）' : '読んでいます…'}</p>`}
+    ${copy ? `<div class="card"><h3>電波が無いとき用の模写の絵</h3><p>${D.fill ? `スマホに置いています… ${D.fill.n}/${D.fill.all}枚` : `スマホに${D.kept.size}枚 置いてあります（${Drive.KEEP}枚まで）`}</p>
+      <p class="muted">Wi-Fi のときに、まだ模写していない絵から少しずつ置きます。ギャラリーには出ません</p>
+      ${D.fill ? '' : '<button class="link" data-action="fill">モバイル通信でも今すぐ置く</button>'}</div>` : ''}
+    <button class="link danger" style="width:100%" data-action="forget">つなぐのをやめる</button>`;
+}
+/** わけを画面に出しながら、時間のかかることをする */
+async function busyDrive(work) {
+  if (D.reading) return;
+  D.reading = true;
+  D.error = '';
+  if (view === 'drive') refresh();
+  try {
+    await work();
+  } catch (e) {
+    D.error = e.message;
+  }
+  D.reading = false;
+  if (view === 'drive') refresh();
+}
+const readShared = () => busyDrive(async () => {
+  D.shared = await PhoneBackend.driveShared();
+  // 名前が変わっていたら合わせる
+  for (const r of S.drive.roots) Object.assign(r, D.shared.find((f) => f.id === r.id) || {});
+  save();
+});
+async function pickKey() {
+  await busyDrive(async () => { D.email = await PhoneBackend.driveKey() || D.email; });
+  if (D.email) await readShared();
+}
+function openDrive() {
+  if (view !== 'drive') driveFrom = view;
+  show('drive');
+  if (D.email && !D.shared) readShared();
+}
+let driveFrom = 'today';
+function setUse(id, use) {
+  if (D.reading) { toast('読み終わるまで、少し待ってください'); return; }
+  const f = (D.shared || []).find((x) => x.id === id) || S.drive.roots.find((x) => x.id === id);
+  // 作品のフォルダは1つだけ
+  S.drive.roots = S.drive.roots.filter((r) => r.id !== id && !(use === 'works' && r.use === 'works'));
+  if (use) S.drive.roots.push({ id, name: f.name, owner: f.owner, use });
+  save();
+  refresh();
+  if (use && !D.at[id]) readRoots(S.drive.roots.filter((r) => r.id === id));
+  else fill();
+}
+async function forgetDrive() {
+  closeSheet();
+  await PhoneBackend.driveForget().catch((e) => toast(e.message));
+  Object.assign(D, { email: '', lists: {}, at: {}, kept: new Set(), bad: new Set(), shared: null, error: '' });
+  S.drive = { roots: [], off: [] };
+  for (const d of Object.values(S.days)) if (d.copy_offer) { d.copy_offer = []; d.copy_pick = ''; }
+  saveNow();
+  refresh();
+}
+
+// ---------- 作品 ----------
+const isPsd = (name) => /\.psd$/i.test(name);
+function worksList() {
+  const [r] = Drive.roots(S, 'works');
+  const all = r ? Drive.works(D.lists[r.id]) : [];
+  return { r, all, list: all.filter((x) => D.media === 'all' || !!x.paper === (D.media === 'paper')) };
+}
+function viewWorks() {
+  const { r, all, list } = worksList();
+  if (!D.email || !r) {
+    return `<header><h1>作品</h1></header><div class="card"><p>Google ドライブの作品フォルダを共有すると、スキャンした紙と、PC で描いた絵がここに並びます。</p></div>
+      ${PhoneBackend.isApp ? `<button class="primary big" data-action="drive">${D.email ? '作品のフォルダを選ぶ' : 'Google ドライブとつなぐ'}</button>` : ''}`;
+  }
+  const label = (x) => (x.kind ? ART_KINDS.find((k) => k.id === x.kind).label.replace('Drawabox', '') : x.name);
+  return `<header><h1>作品</h1><span class="chips media">${[['all', 'すべて'], ['paper', '紙'], ['pc', 'SAI2など']].map(([k, t]) => `<button data-action="media" data-media="${k}" class="${k === D.media ? 'on' : ''}">${t}</button>`).join('')}</span></header>
+    ${D.error ? `<div class="card note"><p>${esc(D.error)}</p></div>` : ''}
+    <div class="card row"><span>Drive の「${esc(r.name)}」<br><span class="muted">${D.reading ? '読んでいます…' : D.at[r.id] ? `最後に読んだ：${Habit.dateKey(new Date(D.at[r.id])) === todayKey ? '' : `${jpDate(Habit.dateKey(new Date(D.at[r.id])))} `}${clock(D.at[r.id])}` : 'まだ読んでいません'}</span></span><button class="small" data-action="reread" ${D.reading ? 'disabled' : ''}>読み込み直す</button></div>
+    ${Drive.byDate(list.slice(0, D.limit)).map((g) => `<section><h2>${g.date.slice(0, 4) === todayKey.slice(0, 4) ? '' : `${g.date.slice(0, 4)}年`}${jpDate(g.date)}</h2><div class="works">${g.items.map((x) => `<button data-action="work" data-id="${esc(x.id)}"><span class="pic"><img loading="lazy" src="${esc(PhoneBackend.driveSrc('small', x.id, isPsd(x.name)))}" alt=""></span><span class="cap"><span>${esc(label(x))}</span>${x.paper ? '<span class="pill warm">紙</span>' : ''}</span></button>`).join('')}</div></section>`).join('')}
+    ${list.length > D.limit ? `<button class="big" data-action="more">もっと見る（あと${list.length - D.limit}枚）</button>` : ''}
+    ${list.length ? '' : `<p class="muted center">${D.reading ? '読んでいます…' : all.length ? 'ここに出す絵がありません' : 'フォルダに絵がまだありません'}</p>`}
+    <button class="link" style="width:100%" data-action="drive">読むフォルダを変える</button>`;
+}
+
+// ---------- 大きく見る ----------
+function openViewer(src, title, button = '') {
+  $('#viewer').innerHTML = `<div class="stage" data-action="zoom"><img src="${esc(src)}" alt=""></div>
+    <div class="viewer-bar"><p>${title}</p><div class="two">${button}<button data-action="viewer-close">閉じる</button></div></div>`;
+  $('#viewer').hidden = false;
+}
+function closeViewer() { $('#viewer').hidden = true; $('#viewer').innerHTML = ''; }
+/** 押したところを中心に大きくする・戻す（大きいときは、なぞって動かす） */
+function zoom(ev) {
+  const st = $('#viewer .stage');
+  const img = st.querySelector('img');
+  if (st.classList.contains('noimg')) return;
+  const b = img.getBoundingClientRect();
+  const x = Math.min(1, Math.max(0, (ev.clientX - b.left) / b.width));
+  const y = Math.min(1, Math.max(0, (ev.clientY - b.top) / b.height));
+  if (st.classList.toggle('zoomed')) {
+    img.style.width = `${b.width * 2.5}px`;
+    st.scrollLeft = x * img.offsetWidth - st.clientWidth / 2;
+    st.scrollTop = y * img.offsetHeight - st.clientHeight / 2;
+  } else img.style.width = '';
+}
+
 // ---------- レッスン ----------
 function viewLessons() {
   const done = Paper.doneIds(S, ALL_EX);
@@ -512,11 +815,11 @@ function answerQuiz(input) {
 }
 
 // ---------- 画面の切り替え ----------
-const VIEWS = { today: viewToday, practice: viewPractice, papers: viewPapers, lessons: viewLessons, learn: viewLearn };
+const VIEWS = { today: viewToday, practice: viewPractice, papers: viewPapers, works: viewWorks, drive: viewDrive, lessons: viewLessons, learn: viewLearn };
 function render() {
   if (demo) { demo.destroy(); demo = null; }
   $('#view').innerHTML = VIEWS[view]();
-  document.body.classList.toggle('no-tabs', view === 'practice' || view === 'learn');
+  document.body.classList.toggle('no-tabs', ['practice', 'learn', 'drive'].includes(view));
   document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === view));
   const n = Paper.unsaved(S).length;
   $('#tab-badge').hidden = !n;
@@ -528,10 +831,12 @@ function show(name) {
   render();
   $('#view').scrollTop = 0;
 }
-/** 描き直しても、見ていた位置を変えない */
+/** 描き直しても、見ていた位置と、開いていたフォルダを変えない */
 function refresh() {
   const y = $('#view').scrollTop;
+  const open = [...document.querySelectorAll('.folder details[open]')].map((x) => x.closest('.folder').dataset.id);
   render();
+  document.querySelectorAll('.folder details').forEach((x) => { x.open = open.includes(x.closest('.folder').dataset.id); });
   $('#view').scrollTop = y;
 }
 function sheet(html) {
@@ -545,6 +850,8 @@ function closeSheet() { $('#sheet').hidden = true; }
 function back() {
   if (away) return;
   if (!$('#sheet').hidden) closeSheet();
+  else if (!$('#viewer').hidden) closeViewer();
+  else if (view === 'drive') show(driveFrom);
   else if (view === 'learn') show(learnFrom);
   else if (view === 'practice' && session() && session().running) act.pause();
   else if (view === 'today' || (view === 'practice' && session())) PhoneBackend.leave().catch(() => {});
@@ -554,7 +861,10 @@ function back() {
 const scanOf = (el) => S.scans.find((x) => x.file === el.closest('[data-file]').dataset.file);
 /** 押したときの動き（data-action の名前） */
 const act = {
-  tab: (d) => show(d.tab),
+  tab: (d) => {
+    show(d.tab);
+    if (d.tab === 'works') readOld().catch(() => {});
+  },
   min: (d) => { S.settings.plan_min = Number(d.min); save(); refresh(); },
   reroll: () => { Paper.day(S, todayKey).warmup_picks = []; save(); refresh(); },
   start: () => startSession(),
@@ -592,6 +902,33 @@ const act = {
   'away-part': () => sheetAway(true),
   'away-back': () => sheetAway(),
   'away-step': (d) => { away.part = Math.min(awayMin(), Math.max(1, away.part + Number(d.n))); sheetAway(true); },
+  draw: () => draw(),
+  'copy-open': (d) => {
+    const x = copyInfo(d.id);
+    openViewer(PhoneBackend.driveSrc('copy', d.id), `${esc(x.name)}<br><span class="muted">${esc(x.folder)}</span>`, `<button class="primary" data-action="copy-pick" data-id="${esc(d.id)}">この絵を描く</button>`);
+  },
+  'copy-zoom': (d) => openViewer(PhoneBackend.driveSrc('copy', d.id), esc(copyInfo(d.id).name)),
+  'copy-pick': (d) => pickCopy(d.id),
+  'copy-none': () => pickCopy(''),
+  zoom: (d, el, ev) => zoom(ev),
+  'viewer-close': () => closeViewer(),
+  media: (d) => { D.media = d.media; D.limit = 40; refresh(); },
+  more: () => { D.limit += 40; refresh(); },
+  work: (d) => {
+    const x = worksList().all.find((w) => w.id === d.id);
+    openViewer(PhoneBackend.driveSrc('big', x.id, isPsd(x.name)), `${jpDate(x.date)}${x.paper && x.paper.min ? `　この日は紙で${x.paper.min}分` : ''}<br><span class="muted">${esc(x.name)}</span>`);
+  },
+  reread: () => readRoots(Drive.roots(S, 'works')),
+  drive: () => openDrive(),
+  'drive-close': () => show(driveFrom),
+  'drive-key': () => pickKey(),
+  'email-copy': () => PhoneBackend.copyText(D.email).then(() => toast('コピーしました'), (e) => toast(e.message)),
+  shared: () => readShared().then(() => readRoots(S.drive.roots)),
+  use: (d, el) => setUse(el.closest('.folder').dataset.id, d.use),
+  fill: () => fill(true).then(() => { if (!D.fill) toast('スマホに置き終わりました'); }),
+  forget: () => sheet(`<h2 style="margin:0">つなぐのをやめますか？</h2><p>このスマホの中の鍵と、模写の絵の写しを消します。ドライブの絵と、練習の記録は消えません。</p>
+    <div class="two"><button data-action="sheet-close">戻る</button><button class="primary" data-action="forget-ok">やめる</button></div>`),
+  'forget-ok': () => forgetDrive(),
   learn: (d) => { if (view !== 'learn') learnFrom = view; learnId = d.id; show('learn'); },
   'learn-close': () => show(learnFrom),
   task: (d) => {
@@ -605,7 +942,7 @@ const act = {
 };
 document.addEventListener('click', (ev) => {
   const el = ev.target.closest('[data-action]');
-  if (el && act[el.dataset.action]) act[el.dataset.action](el.dataset, el);
+  if (el && act[el.dataset.action]) act[el.dataset.action](el.dataset, el, ev);
 });
 document.addEventListener('change', (ev) => {
   const el = ev.target;
@@ -613,15 +950,27 @@ document.addEventListener('change', (ev) => {
   if (kind === 'free') { freeOnly = el.checked; refresh(); }
   else if (kind === 'sound') { S.settings.sound = el.checked; save(); }
   else if (kind === 'quiz') answerQuiz(el);
+  else if (kind === 'group') {
+    S.drive.off = S.drive.off.filter((k) => k !== el.dataset.key);
+    if (!el.checked) S.drive.off.push(el.dataset.key);
+    save();
+    const box = el.closest('details');
+    const boxes = [...box.querySelectorAll('input')];
+    box.querySelector('summary').textContent = `くじに入れるフォルダ（${boxes.filter((b) => b.checked).length}/${boxes.length}）`;
+  }
   else if (kind === 'day') {
     if (el.value && el.value <= todayKey) { Paper.moveScan(S, scanOf(el), el.value); save(); }
     refresh();
   }
 });
+// 読めなかった絵（電波が無い・見本が無い）
+document.addEventListener('error', (ev) => {
+  if (ev.target.tagName === 'IMG') ev.target.parentElement.classList.add('noimg');
+}, true);
 document.addEventListener('visibilitychange', () => {
   step({ quiet: !document.hidden });
   if (document.hidden) {
-    if (S.session) Paper.record(S, S.session);
+    if (S.session) record(S.session);
     saveNow();
   } else loop();
 });
@@ -659,4 +1008,5 @@ async function load() {
   loop();
   tellNative();
   setInterval(loop, 250);
+  loadDrive().catch(() => {});
 })();

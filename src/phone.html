@@ -13,7 +13,9 @@
     <button data-action="tab" data-tab="today">今日</button>
     <button data-action="tab" data-tab="lessons">レッスン</button>
     <button data-action="tab" data-tab="papers">紙<span id="tab-badge" hidden></span></button>
+    <button data-action="tab" data-tab="works">作品</button>
   </nav>
+  <div id="viewer" hidden></div>
   <div id="sheet" hidden><div id="sheet-body" role="dialog" aria-modal="true"></div></div>
   <div id="toast" role="status" hidden></div>
   <!-- 計算の部品は PC 版と同じファイル -->
@@ -25,9 +27,11 @@
   <script src="plan.js"></script>
   <script src="examples.js"></script>
   <script src="demo.js"></script>
+  <script src="study.js"></script>
   <!-- ここからスマホ版だけ -->
   <script src="session.js"></script>
   <script src="paper.js"></script>
+  <script src="drive.js"></script>
   <script src="phone-backend.js"></script>
   <script src="phone.js"></script>
 </body>
