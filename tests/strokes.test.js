@@ -249,3 +249,41 @@ test('濃い線と一緒に描いた薄い線も数える（白いキャンバ�
   for (let k = 0; k < 3; k++) line(img, 900, 100 + k * 120, 1500, 130 + k * 110, 2.4);
   assert.strictEqual(Strokes.countAll(img, Ink).lines, 7);
 });
+
+test('線を1本ずつ測る：交わっていても、それぞれの曲がりが分かる', () => {
+  const img = paper(1400, 1000);
+  line(img, 150, 150, 750, 150, 1.6, 12); // 曲がり 2%
+  line(img, 150, 700, 750, 700, 1.6, 0);
+  line(img, 150, 150, 150, 700, 1.6, 0);
+  line(img, 750, 150, 750, 700, 1.6, 0);
+  line(img, 150, 150, 750, 700, 1.6, 24); // 曲がり 約3%
+  line(img, 150, 700, 750, 150, 1.6, 0);
+  line(img, 900, 200, 1300, 260, 1.6, 0, 3); // ふるえた線
+  const { lines, sets } = Strokes.measureAll(img, Ink);
+  assert.strictEqual(lines.length, 7);
+  assert.strictEqual(sets.length, 0);
+  const at = (x1, y1, x2, y2) => lines.find((l) => {
+    const d = (a, b, c, e) => Math.hypot(a - c, b - e) < 30;
+    return (d(l.x1, l.y1, x1, y1) && d(l.x2, l.y2, x2, y2)) || (d(l.x1, l.y1, x2, y2) && d(l.x2, l.y2, x1, y1));
+  });
+  const near = (v, want, tol) => assert.ok(Math.abs(v - want) < tol, `${v} ≒ ${want}`);
+  near(at(150, 150, 750, 150).bow, 2, 0.4);
+  near(at(150, 150, 750, 700).bow, 2.95, 0.5);
+  for (const l of [at(150, 700, 750, 700), at(150, 700, 750, 150), at(150, 150, 150, 700)]) {
+    assert.ok(l.bow < 0.3 && l.wob < 0.2, `まっすぐ ${l.bow} ${l.wob}`);
+  }
+  const shaky = at(900, 200, 1300, 260);
+  assert.ok(shaky.wob > 0.35, `ふるえ ${shaky.wob}`);
+});
+
+test('重ね線の束の幅を測る。束の線は、1回ずつ引いた線に入れない', () => {
+  const img = paper(1400, 1000);
+  for (let k = 0; k < 8; k++) line(img, 100, 200, 700, 190 + k * 3, 1.6);
+  for (let k = 0; k < 8; k++) line(img, 100, 600, 700, 575 + k * 7, 1.6);
+  const { lines, sets } = Strokes.measureAll(img, Ink);
+  assert.strictEqual(sets.length, 2);
+  assert.strictEqual(lines.length, 0);
+  const [tight, loose] = sets.sort((a, b) => a.y1 - b.y1);
+  assert.ok(tight.spread < loose.spread, `${tight.spread} < ${loose.spread}`);
+  assert.deepStrictEqual(Strokes.measureAll(paper(300, 200), Ink), { lines: [], sets: [] });
+});

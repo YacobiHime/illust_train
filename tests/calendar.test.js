@@ -6,6 +6,9 @@ const path = require('node:path');
 const Calendar = require('../src/calendar.js');
 const Progress = require('../src/progress.js');
 const Ink = require('../src/inkcheck.js');
+const Strokes = require('../src/strokes.js');
+const Skill = require('../src/skill.js');
+const Study = require('../src/study.js');
 
 test('月のマスは月曜はじまりで、月の外は null', () => {
   // 2026年12月1日は火曜
@@ -83,8 +86,8 @@ function loadCheck(S) {
   const src = fs.readFileSync(path.join(__dirname, '../src/check.js'), 'utf8');
   const el = { classList: { contains: () => false, toggle() {} }, innerHTML: '', textContent: '' };
   const env = {
-    S, save: () => {}, toast: () => {}, $: () => el, $$: () => [], G: { items: [] }, Ink,
-    Study: { fileName: (p) => p.split(/[\\/]/).pop() }, Backend: {}, todayKey: '2026-12-20', loadGallery: async () => {},
+    S, save: () => {}, toast: () => {}, $: () => el, $$: () => [], G: { items: [] }, Ink, Strokes, Skill, Study,
+    Backend: {}, todayKey: '2026-12-20', loadGallery: async () => {},
     esc: (s) => String(s), jpDate: (k) => k, showTab: () => {},
   };
   return new Function(...Object.keys(env), `${src}; return Check;`)(...Object.values(env));
@@ -124,17 +127,17 @@ test('課題の絵を自動で測って記録し、前の絵と比べられる�
   // 座標は元の画像の画素（0.5 倍に縮めて測ったので 2 倍に戻す）
   const ln = rec.items.find((i) => i.kind === 'line');
   assert.ok(ln.m.len > 900 && ln.m.len < 1000, `len ${ln.m.len}`);
-  assert.ok(r.now.line.bow > 0.5, `bow ${r.now.line.bow}`);
-  assert.strictEqual(r.prev.line.wob, 3);
-  assert.strictEqual(r.prev.ellipse.err, 2);
-  assert.match(Check.autoText(r), /直線4本 ぶれ .*（前の絵 3\.0%）/);
+  assert.ok(r.now.bow.v > 0.5, `bow ${r.now.bow.v}`);
+  assert.strictEqual(r.prev.wob.v, 3);
+  assert.strictEqual(r.prev.err.v, 2);
+  assert.match(Check.autoText(r), /なめらかさ（ぶれ）0\.\d+%［いつもは 3\.0%］/);
   // 測り直すと、自動の結果は入れ替わる（増えない）
   Check.autoRecord({ path: 'C:/a/oekaki_2026-12-20_課題.psd', name: 'x', date: '2026-12-20', ex: 'l1-ghosted-lines' }, linesImage(4, 0), 0.5);
   assert.strictEqual(S.ink_checks['C:/a/oekaki_2026-12-20_課題.psd'].items.length, 5);
-  // 何も無い絵：記録は増やさず、その旨を知らせる
+  // 何も無い絵：何も見つからなかったことだけを残し（何度も測り直さない）、その旨を知らせる
   const blank = Check.autoRecord({ path: 'C:/a/blank.png', name: 'blank.png', date: '2026-12-20', ex: '' }, { width: 100, height: 100, data: new Uint8ClampedArray(40000).fill(255) }, 1);
   assert.strictEqual(blank.found, 0);
-  assert.ok(!S.ink_checks['C:/a/blank.png']);
+  assert.deepStrictEqual(S.ink_checks['C:/a/blank.png'].items, []);
   assert.match(Check.autoText(blank), /見つからなかった/);
 });
 
@@ -157,4 +160,22 @@ test('うまさのグラフ：絵ごとの中央値を古い順に並べ、は�
   assert.match(html, /小さく（よく）なっています/);
   assert.strictEqual((html.match(/class="ckc-dot"/g) || []).length, 6);
   assert.strictEqual(Check.chartHtml('err'), '');
+});
+
+test('線の上達：自由描き・模写・作品は測らない。前の版で測った自由描きも、グラフに入れない', () => {
+  const S = { ink_checks: {}, artworks: { 'photo.jpg': { kind: 'drill' }, 'oekaki_2026-12-20_課題.psd': { kind: 'free' } },
+    days: { '2026-12-20': { warmup_picks: ['l1-ghosted-lines'], drill_sec: { 'l1-ghosted-planes': 60 } } } };
+  const Check = loadCheck(S);
+  const of = (rel, date = '2026-12-20') => Check.practiceOf({ rel, path: `C:/a/${rel}`, date });
+  assert.deepStrictEqual(of('oekaki_2026-12-20_ウォームアップ.psd').want, ['lines']);
+  assert.strictEqual(of('oekaki_2026-12-20_自由描き.psd'), null);
+  assert.strictEqual(of('oekaki_作品_夏.psd'), null);
+  assert.strictEqual(of('memo.png'), null);
+  assert.strictEqual(of('photo.jpg', '2026-12-10').want.length, 3, '種類を課題にした写真は測る');
+  assert.strictEqual(of('oekaki_2026-12-20_課題.psd'), null, '自分で自由描きにした絵は測らない');
+  const items = [{ kind: 'line', m: { wob: 1, bow: 1, spread: 1 } }];
+  S.ink_checks['C:/a/oekaki_2026-12-19_自由描き.psd'] = { date: '2026-12-19', name: 'f', items };
+  S.ink_checks['C:/a/oekaki_2026-12-19_ウォームアップ.psd'] = { date: '2026-12-19', name: 'w', items };
+  S.ink_checks['C:/a/oekaki_2026-12-20_課題.psd'] = { date: '2026-12-20', name: 'd', items };
+  assert.deepStrictEqual(Check.series('wob').map((p) => p.name), ['w'], '自由描き・自由描きに変えた絵は入れない');
 });

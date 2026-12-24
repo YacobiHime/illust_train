@@ -8,7 +8,8 @@
 //   boxes  … 箱の数（角でつながった線のまとまりで、面が2つ以上あるもの）
 // まっすぐな線は、インクの点からハフ変換でいちばん多く点が乗る直線を探し、
 // その上で切れずに続いている部分を1本として取り出す、を繰り返して見つける。
-// main.js と テストで使う（Ink は inkcheck.js）。
+// measureAll は、見つけた線を1本ずつたどって、まっすぐさ・重ね線の束の幅を測る（ほかの線と交わっていてもよい）。
+// main.js・check.js とテストで使う（Ink は inkcheck.js）。
 
 const Strokes = (() => {
   const NT = 180;
@@ -510,11 +511,169 @@ const Strokes = (() => {
     };
   }
 
+  // ---------- 1本ずつたどって測る ----------
+  /**
+   * 線を1本ずつたどって、まっすぐさを測る。ほかの線と交わっていてもよい（交わるところは飛ばす）。
+   * 数えるときに見つけた線（segs）の真ん中から両方へ、線の中心を追いかける。
+   * → [{ x1, y1, x2, y2, len, wob, bow, spread, cover, … }]（単位は inkcheck.js の measureLine と同じ）
+   */
+  function traceLines(img, inkAt, segs, setSegs, pen) {
+    const { width: W, height: H, data } = img;
+    const side = Math.max(W, H);
+    const step = 2;
+    const dark = (x, y) => {
+      const i = Math.round(x), j = Math.round(y);
+      if (i < 0 || j < 0 || i >= W || j >= H) return 0;
+      const o = (j * W + i) * 4;
+      return 255 - (data[o] + data[o + 1] + data[o + 2]) / 3;
+    };
+    /** (x, y) を通る、向き (dx, dy) の線を横に切って、いちばん近いインクの続きの中心と幅。無ければ null */
+    const cut = (x, y, dx, dy, reach) => {
+      let best = null, run = null;
+      const end = () => { if (run && (!best || Math.abs(run.c) < Math.abs(best.c))) best = run; run = null; };
+      let from = null;
+      for (let o = -reach; o <= reach + 0.01; o += 0.5) {
+        if (inkAt(x - dy * o, y + dx * o)) {
+          if (from == null) from = o;
+          run = { a: from, b: o, c: (from + o) / 2 };
+        } else { end(); from = null; }
+      }
+      end();
+      if (!best) return null;
+      // 濃さで重みを付けて、画素より細かく中心を出す
+      let s = 0, t = 0;
+      for (let o = best.a - 1; o <= best.b + 1.01; o += 0.5) { const d = dark(x - dy * o, y + dx * o); s += d; t += d * o; }
+      return { o: s ? t / s : best.c, w: best.b - best.a + 0.5 };
+    };
+    const reach = 3 * pen + 3;
+    const walk = (x, y, dx, dy, dir, thick) => {
+      const pts = [];
+      pts.crossed = false; // ほかの線と交わったか
+      let ux = dx * dir, uy = dy * dir, gap = 0, near = 0;
+      for (let n = 0; n < side; n++) {
+        x += ux * step; y += uy * step;
+        const c = cut(x, y, ux, uy, reach);
+        if (!c) { gap += step; if (gap > 3 * pen + 4) break; continue; }
+        gap = 0;
+        // 太いところは、ほかの線と交わっている：向きを変えずに通り抜ける
+        if (c.w > thick) { near = 6; if (pts.length > 6) pts.crossed = true; continue; }
+        if (Math.abs(c.o) > pen + 1) continue;
+        // 交わったすぐあとは、となりの線と区別しにくいので、まだ向きに使わない
+        if (near > 0) { near--; continue; }
+        x -= uy * c.o; y += ux * c.o;
+        pts.push([x, y, c.w]);
+        // 向きは、少し前の点からゆっくり変える
+        const b = pts[Math.max(0, pts.length - 24)];
+        const l = Math.hypot(x - b[0], y - b[1]);
+        if (l > 24) {
+          ux = 0.8 * ux + 0.2 * (x - b[0]) / l; uy = 0.8 * uy + 0.2 * (y - b[1]) / l;
+          const m = Math.hypot(ux, uy); ux /= m; uy /= m;
+        }
+        if (ux * dx * dir + uy * dy * dir < 0.91) break; // もとの向きから24度以上それたら、別の線に入った
+      }
+      return pts;
+    };
+    const out = [];
+    const long = segs.filter((s) => !setSegs.some((b) => onSeg(s, b, 0.12))).sort((a, b) => b.len - a.len);
+    for (const s of long) {
+      const dx = (s.x1 - s.x0) / s.len, dy = (s.y1 - s.y0) / s.len;
+      // 始める点：真ん中の近くで、1本だけになっているところ
+      let at = null;
+      for (let k = 0; k <= 16 && !at; k++) {
+        const t = 0.5 + (k % 2 ? 1 : -1) * Math.ceil(k / 2) * 0.04;
+        const x = s.x0 + (s.x1 - s.x0) * t, y = s.y0 + (s.y1 - s.y0) * t;
+        const c = cut(x, y, dx, dy, Math.max(reach, 0.05 * s.len));
+        if (c && c.w <= 2 * pen + 1) at = [x - dy * c.o, y + dx * c.o, c.w];
+      }
+      if (!at) continue;
+      const thick = 1.5 * at[2] + 1.5;
+      const back = walk(at[0], at[1], dx, dy, -1, thick), fore = walk(at[0], at[1], dx, dy, 1, thick);
+      const crossed = back.crossed || fore.crossed;
+      const pts = [...back.reverse(), at, ...fore];
+      if (pts.length < 12) continue;
+      const m = fitTrace(pts);
+      if (!m || m.len < 0.07 * side || m.cover < 0.6 || m.bow > 12 || m.wob > 4) continue;
+      // 見つけた線と向きが違うもの・交わったあとに折れているものは、別の線に乗り移っている。
+      // 交わっていない線は、どんなにふるえていても捨てない（下手な線だけ抜けると、値がよく見えてしまう）
+      if (Math.abs((m.x2 - m.x1) * dy - (m.y2 - m.y1) * dx) > 0.07 * m.len || (crossed && m.kink > 1.2 + 0.6 * m.bow)) continue;
+      if (setSegs.some((b) => onSeg({ ...s, x0: m.x1, y0: m.y1, x1: m.x2, y1: m.y2 }, b, 0.12))) continue;
+      const near = (o) => {
+        const d = (a, b, c, e) => Math.hypot(a - c, b - e), tol = 0.08 * Math.max(o.len, m.len) + 4;
+        return (d(o.x1, o.y1, m.x1, m.y1) < tol && d(o.x2, o.y2, m.x2, m.y2) < tol) || (d(o.x1, o.y1, m.x2, m.y2) < tol && d(o.x2, o.y2, m.x1, m.y1) < tol);
+      };
+      if (!out.some(near)) out.push(m);
+    }
+    return out;
+  }
+
+  /** たどった点に、直線とゆるい弓なりを当てはめる。端の 3% は、点や払いが入るので使わない */
+  function fitTrace(all) {
+    const a = all[0], b = all[all.length - 1];
+    const L = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    if (L < 20) return null;
+    const ux = (b[0] - a[0]) / L, uy = (b[1] - a[1]) / L;
+    const rows = all.map((p) => [((p[0] - a[0]) * ux + (p[1] - a[1]) * uy) / L, (p[1] - a[1]) * ux - (p[0] - a[0]) * uy, p])
+      .filter(([t]) => t >= 0.03 && t <= 0.97);
+    if (rows.length < 10) return null;
+    // s = c0 + c1 τ + c2 τ²（τ は -1〜1）
+    const fit = (rs) => {
+      const N = [[0, 0, 0], [0, 0, 0], [0, 0, 0]], R = [0, 0, 0];
+      for (const [t, s] of rs) {
+        const v = [1, 2 * t - 1, (2 * t - 1) ** 2];
+        for (let i = 0; i < 3; i++) { R[i] += v[i] * s; for (let j = 0; j < 3; j++) N[i][j] += v[i] * v[j]; }
+      }
+      return solve3(N, R);
+    };
+    const c = fit(rows);
+    if (!c) return null;
+    const res = rows.map(([t, s]) => s - (c[0] + c[1] * (2 * t - 1) + c[2] * (2 * t - 1) ** 2));
+    const wobPx = Math.sqrt(res.reduce((x, r) => x + r * r, 0) / res.length);
+    const bowPx = Math.abs(c[2]);
+    const kink = (Math.max(...res.map(Math.abs)) / L) * 100;
+    const spreadPx = quantile(rows.map((r) => r[2][2]), 0.5);
+    const xs = all.map((p) => p[0]), ys = all.map((p) => p[1]);
+    const box = { x: Math.min(...xs), y: Math.min(...ys) };
+    box.w = Math.max(...xs) - box.x; box.h = Math.max(...ys) - box.y;
+    return { kind: 'line', x1: a[0], y1: a[1], x2: b[0], y2: b[1], len: L, wobPx, bowPx, spreadPx, box, kink,
+      wob: (wobPx / L) * 100, bow: (bowPx / L) * 100, spread: (spreadPx / L) * 100, cover: Math.min(1, (rows.length * 2) / (0.94 * L)) };
+  }
+  function solve3(N, R) {
+    const det = (m) => m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0]) + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+    const D = det(N);
+    if (Math.abs(D) < 1e-9) return null;
+    return [0, 1, 2].map((k) => det(N.map((r, i) => r.map((v, j) => (j === k ? R[i] : v)))) / D);
+  }
+
+  /** 重ね線の束の幅：線に沿って横に切ったときの、いちばん外側の線どうしの間（長さに対する%） */
+  function measureSet(s, inkAt) {
+    const dx = (s.x1 - s.x0) / s.len, dy = (s.y1 - s.y0) / s.len, w = Math.max(10, 0.07 * s.len), out = [];
+    for (let q = 0.05; q <= 0.951; q += 0.02) {
+      const x = s.x0 + dx * s.len * q, y = s.y0 + dy * s.len * q;
+      let a = null, b = null;
+      for (let o = -w; o <= w; o += 0.5) if (inkAt(x - dy * o, y + dx * o)) { if (a == null) a = o; b = o; }
+      if (a != null) out.push(b - a + 0.5);
+    }
+    const spreadPx = quantile(out, 0.5);
+    const box = { x: Math.min(s.x0, s.x1), y: Math.min(s.y0, s.y1), w: Math.abs(s.x1 - s.x0), h: Math.abs(s.y1 - s.y0) };
+    return { kind: 'line', set: 1, x1: s.x0, y1: s.y0, x2: s.x1, y2: s.y1, len: s.len, box, wob: 0, bow: 0, wobPx: 0, bowPx: 0, spreadPx, spread: (spreadPx / s.len) * 100, cover: out.length / 46 };
+  }
+
+  /**
+   * 線の練習の絵から、1回ずつ引いた線（lines）と、重ね線の束（sets）を測る。
+   * all … countAll の結果（あれば数え直さない）
+   */
+  function measureAll(img, Ink, all = countAll(img, Ink)) {
+    const pr = prepare(img, Ink);
+    if (!pr) return { lines: [], sets: [] };
+    const pen = Math.max(1.5, Math.min(0.004 * Math.max(img.width, img.height), pr.sw * pr.cc.f));
+    return { lines: traceLines(img, pr.inkAt, all.segs, all.setSegs, pen), sets: all.setSegs.map((s) => measureSet(s, pr.inkAt)) };
+  }
+
   /** 数え方の名前 → 結果の数 */
   const pick = (all, by) => all[by] != null ? all[by] : all.blobs;
   const KINDS = ['blobs', 'lines', 'sets', 'planes', 'frames', 'boxes'];
 
-  return { prepare, segments, merge, cornerCands, quads, boxes, countAll, pick, KINDS };
+  return { prepare, segments, merge, cornerCands, quads, boxes, countAll, measureAll, pick, KINDS };
 })();
 
 if (typeof module !== 'undefined') module.exports = Strokes;
