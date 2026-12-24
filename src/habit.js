@@ -28,9 +28,14 @@ const Habit = (() => {
     return Array.from({ length: 7 }, (_, i) => addDaysKey(monday, i));
   }
 
-  /** 描いたと数える日：チェック・ジェスチャー・頭の角度ドリル・決めた分数（2分）のどれか。state.rs の practiced と同じ */
+  /** 紙で描いた分（スマホで撮った紙の名前から。sync.js） */
+  const paperMin = (rec) => Number(((rec || {}).paper || {}).min) || 0;
+  /** その日に描いた秒数（タイマーと紙の合計） */
+  const secOf = (rec) => (Number((rec || {}).draw_sec) || 0) + paperMin(rec) * 60;
+
+  /** 描いたと数える日：チェック・ジェスチャー・頭の角度ドリル・決めた分数（2分）・紙の絵のどれか。state.rs の practiced と同じ */
   function practiced(rec) {
-    return !!rec && (Object.values(rec.checks || {}).some(Boolean) || (rec.gestures || 0) > 0 || (rec.heads || 0) > 0 || (rec.figures || 0) > 0 || !!rec.ok);
+    return !!rec && (((rec.paper || {}).n || 0) > 0 || Object.values(rec.checks || {}).some(Boolean) || (rec.gestures || 0) > 0 || (rec.heads || 0) > 0 || (rec.figures || 0) > 0 || !!rec.ok);
   }
   /** 休み券を使った日。その日に結局描いたら、券は使わなかったことにする */
   function rested(rec) {
@@ -133,9 +138,9 @@ const Habit = (() => {
     return k ? { key: k, text: days[k].next.trim() } : null;
   }
 
-  /** タイマーで描いた合計秒数 */
+  /** 描いた合計秒数（タイマーと紙） */
   function drawSeconds(days) {
-    return Object.values(days).reduce((a, d) => a + (Number(d.draw_sec) || 0), 0);
+    return Object.values(days).reduce((a, d) => a + secOf(d), 0);
   }
 
   /**
@@ -145,10 +150,10 @@ const Habit = (() => {
   function weekSummary(days, monday, extra = {}) {
     const keys = weekKeys(monday);
     const inWeek = (k) => typeof k === 'string' && k >= keys[0] && k <= keys[6];
-    const mins = (k) => Math.round((Number((days[k] || {}).draw_sec) || 0) / 60);
+    const mins = (k) => Math.round(secOf(days[k]) / 60);
     const perDay = keys.map((k) => {
       const d = days[k] || {};
-      return { key: k, min: mins(k), checks: Object.values(d.checks || {}).filter(Boolean).length, practiced: practiced(d), rest: rested(d) };
+      return { key: k, min: mins(k), paper: paperMin(d), checks: Object.values(d.checks || {}).filter(Boolean).length, practiced: practiced(d), rest: rested(d) };
     });
     const prevKeys = weekKeys(addDaysKey(monday, -7));
     const sum = (ks, f) => ks.reduce((a, k) => a + f(k), 0);
@@ -164,6 +169,7 @@ const Habit = (() => {
     return {
       keys, perDay,
       minutes: sum(keys, mins),
+      paperMinutes: sum(keys, (k) => paperMin(days[k])),
       prevMinutes: sum(prevKeys, mins),
       practicedDays: perDay.filter((p) => p.practiced).length,
       art, artTotal,
@@ -180,7 +186,7 @@ const Habit = (() => {
   return {
     weekSummary,
     TICKETS_PER_WEEK, dateKey, parseKey, addDaysKey, weekStart, weekKeys,
-    practiced, rested, firstDay, clampGoal, week, weekStreak, longestWeekStreak,
+    paperMin, secOf, practiced, rested, firstDay, clampGoal, week, weekStreak, longestWeekStreak,
     ticketsLeft, canUseTicket, moodStats, latestNext, drawSeconds,
   };
 })();

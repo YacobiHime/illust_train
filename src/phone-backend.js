@@ -83,6 +83,15 @@ const PhoneBackend = (() => {
       /** 選んだ絵を写し終えた */
       mineEnd: () => call('mine_end'),
       mineDrop: (file) => call('mine_drop', { file }),
+      // ---- 記録の控え・PC 版の進み具合（小さな文字のファイル） ----
+      /** ファイルを選んでもらって読む → 中身（やめたら ''） */
+      openText: async () => (await call('open_text')).text,
+      /** 保存先を選んでもらって書く → 保存したか（やめたら false） */
+      saveText: async (name, text) => (await call('save_text', { name, text })).saved,
+      /** 今選んだファイルを、次から選ばずに読めるようにする → できたか */
+      pcKeep: async () => (await call('pc_keep')).kept,
+      /** 覚えておいた PC 版の進み具合を読む → 中身（まだ覚えていなければ ''） */
+      pcRead: async () => (await call('pc_read')).text,
       mineSrc: (id, small = false) => `/drive/${small ? 'mine-small' : 'mine'}/${encodeURIComponent(id)}`,
       leave: () => call('leave'),
     };
@@ -122,6 +131,10 @@ const PhoneBackend = (() => {
     mineEnd: async () => {},
     mineDrop: async () => {},
     mineSrc: () => '',
+    openText: appOnly,
+    saveText: appOnly,
+    pcKeep: async () => false,
+    pcRead: async () => '',
     leave: async () => {},
   };
 })();

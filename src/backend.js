@@ -14,6 +14,10 @@ const Backend = (() => {
       save: (data) => T.core.invoke('save_state', { data }),
       setWatchDir: (dir) => T.core.invoke('set_watch_dir', { dir }),
       scan: (dir) => T.core.invoke('scan_artworks', { dir }),
+      /** 日付の付いた画像だけを探す（PSD は見ない。紙の絵を記録に入れるため） */
+      scanPapers: (dir) => T.core.invoke('scan_papers', { dir }),
+      /** スマホ用の進み具合を作品フォルダに書く → ファイルの場所 */
+      writePhoneNote: (dir, text) => T.core.invoke('write_phone_note', { dir, text }),
       onArtworksChanged: (cb) => T.event.listen('artworks-changed', cb),
       // v（更新日時）を付けると、同じ名前で書き出し直した画像も新しく読み込まれる（Rust 側はクエリを無視する）
       fileSrc: (path, v) => T.core.convertFileSrc(path) + (v ? `?v=${v}` : ''),
@@ -151,6 +155,8 @@ const Backend = (() => {
     save: async (data) => localStorage.setItem(KEY, JSON.stringify(data)),
     setWatchDir: async () => {},
     scan: async () => [],
+    scanPapers: async () => [],
+    writePhoneNote: async () => '',
     onArtworksChanged: async () => {},
     fileSrc: (p) => p,
     pickDir: async () => null,

@@ -3,7 +3,7 @@
 // スマホ版（phone.js）とテストで使う。演習の一覧（curriculum.js の全部の演習）は呼ぶ側が渡す。
 //
 // 記録（S）の形は PC 版（state.rs）に合わせる：days・ex_progress・settings。スマホだけのものは次の3つ。
-//   S.task       … 今の課題の演習の id（PC 版の進み具合はまだ届かないので、自分で選ぶ）
+//   S.task       … 今の課題の演習の id（自分で選ぶか、PC 版の進み具合から。sync.js の takeNote）
 //   S.scans      … スキャンした紙 [{ file, day, n, kind, saved }]（saved … Drive に保存した日。まだなら ''）
 //   days[日].papers … その日に使った紙の番号のうち、いちばん大きいもの
 
@@ -31,16 +31,18 @@ const Paper = (() => {
   const text = (s) => SWAP.reduce((a, [from, to]) => a.split(from).join(to), String(s || ''));
 
   // ---------- 今の課題 ----------
-  /** 今の課題より前の演習は、終えたものとして扱う（任意の演習は飛ばしたかもしれないので入れない） */
+  /** 今の課題より前の演習は、終えたものとして扱う（任意の演習は飛ばしたかもしれないので入れない）。PC 版で終えたものも入れる */
   function doneIds(S, exercises) {
     const at = exercises.findIndex((e) => e.id === S.task);
-    return exercises.slice(0, at < 0 ? 0 : at).filter((e) => !e.optional).map((e) => e.id);
+    const pc = (S.pc && S.pc.done) || [];
+    return exercises.filter((e, i) => e.id !== S.task && ((i < at && !e.optional) || pc.includes(e.id))).map((e) => e.id);
   }
   const current = (S, exercises) => exercises.find((e) => e.id === S.task) || exercises[0];
-  /** 今の課題の次（任意の演習は飛ばす）。無ければ null */
+  /** 今の課題の次（任意の演習と、PC 版で終えたものは飛ばす）。無ければ null */
   function nextTask(S, exercises) {
     const at = exercises.indexOf(current(S, exercises));
-    return exercises.slice(at + 1).find((e) => !e.optional) || null;
+    const done = doneIds(S, exercises);
+    return exercises.slice(at + 1).find((e) => !e.optional && !done.includes(e.id)) || null;
   }
 
   /** ウォームアップの候補（main.js の warmupCandidates と同じ考え方） */

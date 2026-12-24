@@ -175,6 +175,8 @@ pub struct Settings {
     pub canvas_per_item: bool,
     /// 前の版の記録（手で付けた完了・箱の数）を、進み具合（ex_progress）に移した
     pub progress_migrated: bool,
+    /// スマホ版でも練習する：進み具合を、作品フォルダの phone_note::FILE に書いておく
+    pub phone_note: bool,
 }
 
 impl Default for Settings {
@@ -208,6 +210,7 @@ impl Default for Settings {
             auto_save: true,
             canvas_per_item: true,
             progress_migrated: false,
+            phone_note: false,
         }
     }
 }
@@ -253,13 +256,27 @@ pub struct DayRecord {
     pub drill_snap: BTreeMap<String, u32>,
     /// 演習の id → その日の「ウォームアップ」のキャンバスから数えた形の数（progress.js）
     pub warm_counts: BTreeMap<String, u32>,
+    /// スマホで撮った紙の絵から読んだ、その日の紙の練習（sync.js）
+    pub paper: PaperDay,
+}
+
+/// 紙で描いた日のまとめ。足さずに置き換えるので、何度読んでも変わらない
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct PaperDay {
+    /// 紙の枚数（0 なら、紙では描いていない）
+    pub n: u32,
+    /// その日に紙で描いた合計の分
+    pub min: u32,
+    /// 描いた種類（warmup / drill / free / copy）
+    pub kinds: Vec<String>,
 }
 
 impl DayRecord {
-    /// 描いたと数える日（チェック・ジェスチャー・決めた分数のどれか）。main.js の Habit.practiced と同じ
+    /// 描いたと数える日（チェック・ジェスチャー・決めた分数・紙の絵のどれか）。main.js の Habit.practiced と同じ
     pub fn practiced(&self) -> bool {
         let c = &self.checks;
-        c.warmup || c.drill || c.free || c.memo || self.gestures > 0 || self.heads > 0 || self.figures > 0 || self.ok
+        c.warmup || c.drill || c.free || c.memo || self.gestures > 0 || self.heads > 0 || self.figures > 0 || self.ok || self.paper.n > 0
     }
 
     /// その日はもうお知らせしなくてよい（描いた・休み券・今日は休む）
@@ -587,6 +604,20 @@ mod tests {
         assert!(day.practiced() && day.settled());
         assert_eq!(day.mood_before, 0);
         assert!(day.copy_offer.is_empty() && day.copy_rerolls == 0 && day.copy_pick.is_empty());
+        assert!(day.paper == PaperDay::default() && !s.settings.phone_note);
+    }
+
+    #[test]
+    fn paper_days_roundtrip() {
+        let d = temp_dir("paper");
+        let mut s = AppState::default();
+        s.settings.phone_note = true;
+        let paper = PaperDay { n: 2, min: 30, kinds: vec!["copy".into(), "drill".into()] };
+        s.days.insert("2026-12-24".into(), DayRecord { paper: paper.clone(), ..Default::default() });
+        save_to(&d, &s).unwrap();
+        let back = load_from(&d).unwrap();
+        assert_eq!(back.days["2026-12-24"].paper, paper);
+        assert!(back.settings.phone_note);
     }
 
     #[test]
@@ -605,6 +636,8 @@ mod tests {
         assert!(d.practiced());
         let d = DayRecord { figures: 1, ..Default::default() };
         assert!(d.practiced());
+        let d = DayRecord { paper: PaperDay { n: 1, ..Default::default() }, ..Default::default() };
+        assert!(d.practiced() && d.settled());
     }
 
     #[test]

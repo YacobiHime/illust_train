@@ -4,6 +4,7 @@
 mod artworks;
 mod habit;
 mod model3d;
+mod phone_note;
 mod pieces;
 mod reference;
 mod relocate;
@@ -152,6 +153,26 @@ async fn scan_folder(app: AppHandle, dir: String) -> Result<Vec<Artwork>, String
     tauri::async_runtime::spawn_blocking(move || reference::allow_and_scan(&app, &dir))
         .await
         .map_err(|e| e.to_string())?
+}
+
+/// 作品フォルダの、スマホで撮った紙の絵だけを探す（PSD の見本は作らないので軽い）
+#[tauri::command]
+async fn scan_papers(dir: String) -> Result<Vec<Artwork>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        artworks::scan(&dir).map(|v| v.into_iter().filter(|a| a.rel.contains("oekaki_")).collect())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// スマホ用の進み具合を、作品フォルダに書く → ファイルの場所
+#[tauri::command]
+async fn write_phone_note(dir: String, text: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        phone_note::write(std::path::Path::new(&dir), &text).map(|(p, _)| p.to_string_lossy().to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 // ---- 続けるための仕組み ----
@@ -405,6 +426,8 @@ fn main() {
             save_state,
             set_watch_dir,
             scan_artworks,
+            scan_papers,
+            write_phone_note,
             open_reference,
             allow_model,
             take_pending_open,

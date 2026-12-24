@@ -130,6 +130,7 @@ const RelocateView = (() => {
       throw `写し終えましたが、記録を保存できなかったので、場所は元のままです。もう一度押してください（${e}）`;
     }
     Check.moved(move);
+    writePhoneNote().catch(() => {}); // スマホ用の進み具合は写さないので、新しい場所に書く
     Object.assign(G, { items: [], compare: [null, null], modalItem: null, armedDir: null });
     renderSettings();
     renderToday();

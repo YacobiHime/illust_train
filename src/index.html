@@ -445,6 +445,13 @@
           <p class="note">Google ドライブの絵を使うときは、Google ドライブ for デスクトップを入れてログインし、エクスプローラーに出るドライブ（例：<code>G:\マイドライブ\模写</code>）のフォルダを選んでください。そのフォルダを右クリックして「オフラインで使用可能」にしておくと、候補の絵がすぐに出ます。</p>
         </div>
         <div class="card settings">
+          <h2>スマホ版（紙で練習）</h2>
+          <p class="note">スマホ版で撮った紙の絵が作品フォルダに入ると、描いた日と時間が、この記録にも入ります（設定は要りません）。</p>
+          <label class="check"><input type="checkbox" id="set-phone-note"> スマホ版でも練習する（今の課題・終えた演習・週の目標などを、作品フォルダの「スマホ用の進み具合.json」に書いておく）</label>
+          <div id="phone-note-state" class="path"></div>
+          <p class="note">作品フォルダを Google ドライブの中にしておくと、スマホ版の「記録の控え・PC 版とつなぐ」から、このファイルを選んで読めます。メモと気分は書きません。オフにしても、書いたファイルは残ります。</p>
+        </div>
+        <div class="card settings">
           <h2>時間配分</h2>
           <p class="note">「今日」の画面で選んだ時間（2〜60分）から、ウォームアップ・課題・自由描きの時間を自動で決めます。50%ルールにならって、自由描きをおよそ半分にしています（例：30分なら ウォームアップ5分・課題10分・自由描き15分）。</p>
           <h2>タイマー</h2>
@@ -517,6 +524,7 @@
   <script src="habit.js"></script>
   <script src="calendar.js"></script>
   <script src="study.js"></script>
+  <script src="sync.js"></script>
   <script src="fixed.js"></script>
   <script src="pieces.js"></script>
   <script src="relocate.js"></script>

@@ -15,8 +15,8 @@ use std::time::{Duration, SystemTime};
 
 /// 写している途中のファイルに付ける終わりの部分（写し終えて確かめたら、本当の名前にする）
 const PART: &str = ".oekaki-copy";
-/// 写さないファイル（Windows・Google ドライブ・macOS がフォルダごとに作るもの）
-const JUNK: &[&str] = &["desktop.ini", "thumbs.db", ".ds_store"];
+/// 写さないファイル（Windows・Google ドライブ・macOS がフォルダごとに作るものと、このアプリが新しい場所に書き直すもの）
+const JUNK: &[&str] = &["desktop.ini", "thumbs.db", ".ds_store", crate::phone_note::FILE];
 /// ドライブの直下のフォルダを選んだときに、その中に作るフォルダ
 const FOLDER: &str = "お絵描き練習";
 
@@ -352,16 +352,18 @@ mod tests {
         put(&old.join("sub/深い/絵.png"), "bb");
         put(&old.join("oekaki_作品_夏.sai2"), "ccc");
         put(&old.join("desktop.ini"), "x");
+        put(&old.join(crate::phone_note::FILE), "old note");
         let t = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
         fs::File::options().write(true).open(old.join("sub/深い/絵.png")).unwrap().set_modified(t).unwrap();
         // スマホのスキャンが先に入っている
         put(&new.join("oekaki_2026-12-24_課題_紙1.jpg"), "scan");
         put(&new.join("desktop.ini"), "drive");
+        put(&new.join(crate::phone_note::FILE), "new note");
 
         let p = plan(all(&old), &new).unwrap();
         assert_eq!((p.files, p.bytes, p.already), (3, 6, 0));
         assert!(p.conflicts.is_empty() && p.links.is_empty());
-        assert_eq!(fs::read_dir(&new).unwrap().count(), 2, "調べるだけでは何も書かない");
+        assert_eq!(fs::read_dir(&new).unwrap().count(), 3, "調べるだけでは何も書かない");
 
         let mut seen = Vec::new();
         let m = run(all(&old), &new, |a, b, c, d| seen.push((a, b, c, d))).unwrap();
@@ -373,7 +375,8 @@ mod tests {
         assert_eq!(fs::metadata(new.join("sub/深い/絵.png")).unwrap().modified().unwrap(), t);
         assert_eq!(read(&new.join("oekaki_2026-12-24_課題_紙1.jpg")), "scan");
         assert_eq!(read(&new.join("desktop.ini")), "drive");
-        assert_eq!(fs::read_dir(&new).unwrap().count(), 5, "途中のファイルが残っていない");
+        assert_eq!(read(&new.join(crate::phone_note::FILE)), "new note", "スマホ用の進み具合は写さない（ぶつからない）");
+        assert_eq!(fs::read_dir(&new).unwrap().count(), 6, "途中のファイルが残っていない");
         assert_eq!(read(&old.join("oekaki_2026-12-16_課題.psd")), "a");
         // もう一度やっても、何も変わらない
         let again = run(all(&old), &new, quiet).unwrap();

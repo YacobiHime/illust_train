@@ -1,6 +1,6 @@
 'use strict';
-// スマホ版（紙で練習）の画面。計算は plan.js・session.js・paper.js・drive.js、入れ物とのやり取りは phone-backend.js。
-// 画面：今日・レッスン・紙（スキャンして残す）・作品（ドライブの絵）・練習中・模写の絵を足す・ドライブとつなぐ。押したときの動きは data-action で決める。
+// スマホ版（紙で練習）の画面。計算は plan.js・session.js・paper.js・drive.js・sync.js・backup.js、入れ物とのやり取りは phone-backend.js。
+// 画面：今日・レッスン・紙（スキャンして残す）・作品（ドライブの絵）・練習中・模写の絵を足す・ドライブとつなぐ・記録の控えと PC 版。押したときの動きは data-action で決める。
 
 const $ = (q) => document.querySelector(q);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -11,7 +11,8 @@ const MIN = 60000;
 let S = {
   task: 'l0-read', task_set: false, days: {}, ex_progress: {}, scans: [], session: null,
   // sending … Drive アプリに渡して、保存できたかをまだ聞いていない紙
-  sending: [], drive: { roots: [], off: [] }, mine: {}, studies: {}, settings: { plan_min: Plan.DEFAULT_MIN, sound: true },
+  // pc … 最後に読んだ PC 版の進み具合（sync.js）、backup … 最後に取った記録の控え（backup.js）
+  sending: [], drive: { roots: [], off: [] }, mine: {}, studies: {}, pc: null, backup: null, settings: { plan_min: Plan.DEFAULT_MIN, sound: true },
 };
 let todayKey = Habit.dateKey(new Date());
 let view = 'today';
@@ -128,18 +129,43 @@ const splitLabel = (it) => {
 };
 const thumb = (id) => `<span class="thumb">${id ? Examples.svg(id) : ''}</span>`;
 
-/** 今の課題を紙で描いた時間（目安があれば「25/40分」） */
+/** その演習を描いた時間（目安があれば「25/40分」）。PC 版の進み具合を読んであれば、PC で描いた分も足す */
 function taskTime(ex) {
-  const min = Progress.minutesOf(S, ex.id);
-  return ex.goal && ex.goal.min ? `紙で描いた時間 ${min}/${ex.goal.min}分` : min ? `紙で描いた時間 ${min}分` : '';
+  const t = Sync.total(S, ex.id);
+  const min = Math.floor(t.sec / 60);
+  const paper = Math.floor(t.paper / 60);
+  const goal = ex.goal && ex.goal.min ? `/${ex.goal.min}` : '';
+  if (!S.pc) return goal || min ? `紙で描いた時間 ${min}${goal}分` : '';
+  const count = ex.goal && ex.goal.count && t.count ? `${Progress.countWord(ex)} ${t.count}/${ex.goal.count}${ex.goal.unit || ''}` : '';
+  return [count, goal || min ? `描いた時間 ${min}${goal}分${paper ? `（紙${paper}分）` : ''}` : ''].filter(Boolean).join('・');
 }
 /** 目安の時間に届いたら、次の課題をすすめる（数は PC 版か自分で確かめる） */
 function nextCard() {
   const t = task();
   const n = Paper.nextTask(S, ALL_EX);
-  if (!n || !t.goal || !t.goal.min || Progress.minutesOf(S, t.id) < t.goal.min) return '';
+  if (!n || !t.goal || !t.goal.min || Sync.total(S, t.id).sec < t.goal.min * 60) return '';
   return `<div class="card note"><p>「${esc(t.name)}」は、目安の${t.goal.min}分に届きました。</p>
     <button class="small" data-action="learn" data-id="${n.id}">次の課題「${esc(n.name)}」を見る</button></div>`;
+}
+
+/** 今週描いた日。PC 版の進み具合を読んであれば、合わせて週の目標と比べる */
+function weekPill() {
+  if (!S.pc) return `今週 紙で${Habit.week(S.days, Habit.weekStart(todayKey), 7).done}日`;
+  const w = Sync.week(S, todayKey);
+  return `今週 ${w.done + w.rest}/${w.target}日${w.achieved ? ' 達成' : ''}`;
+}
+/** PC 版で、今日記憶で描く予定になっている絵（スマホにもある絵なら、描いたあとで見られる） */
+function memoryCard() {
+  const due = Sync.memoryDue(S, todayKey);
+  if (!due.length) return '';
+  const all = copyItems();
+  const base = (rel) => rel.split('/').pop();
+  return `<div class="card"><h3>記憶で描く予定（PC 版から）</h3><p class="muted">見ないで描いてから、見比べます。どれくらい思い出せたかは、PC 版の「ずれを記録」で付けると、次の予定が決まります</p>
+    <ul class="memo">${due.slice(0, 3).map((m) => {
+    const same = all.filter((i) => i.name === base(m.rel));
+    const x = same.length === 1 ? same[0] : null; // 同じ名前の別の絵を、まちがえて見せない
+    return `<li><span>${esc(base(m.rel))}</span>${x ? `<button class="link" data-action="copy-zoom" data-id="${esc(x.path)}">描いたあとで見る</button>` : ''}</li>`;
+  }).join('')}</ul>${due.length > 3 ? `<p class="muted">ほか${due.length - 3}枚</p>` : ''}</div>`;
 }
 
 function viewToday() {
@@ -147,7 +173,6 @@ function viewToday() {
   const rec = Paper.day(S, todayKey);
   const s = session();
   const min = Paper.minutes(S, todayKey);
-  const week = Habit.week(S.days, Habit.weekStart(todayKey), 7).done;
   const left = Paper.unsaved(S).length;
   const list = items.map((it) => {
     const [a, b] = splitLabel(it);
@@ -156,10 +181,11 @@ function viewToday() {
   }).join('');
   const has = (kind) => items.some((it) => it.kind === kind);
   return `
-    <header><h1>紙で練習</h1><span class="muted">${jpDate(todayKey)}</span><span class="pill">今週 紙で${week}日</span></header>
+    <header><h1>紙で練習</h1><span class="muted">${jpDate(todayKey)}</span><span class="pill${S.pc && Sync.week(S, todayKey).achieved ? ' ok' : ''}">${weekPill()}</span></header>
     ${s ? `<div class="card note row"><span>途中の練習があります<br><span class="muted">残り ${fmt(Session.remaining(s))}</span></span><button class="small primary" data-action="tab" data-tab="practice">続ける</button></div>` : ''}
     ${left ? `<div class="card note row"><span>まだ Drive に保存していない紙が${left}枚あります</span><button class="small" data-action="tab" data-tab="papers">見る</button></div>` : ''}
-    ${S.task_set ? '' : `<div class="card note"><p>PC 版でもう進めているなら、今の課題を選んでください。はじめてなら、このままで大丈夫です。</p><button class="small" data-action="tab" data-tab="lessons">今の課題を選ぶ</button></div>`}
+    ${S.task_set ? '' : `<div class="card note"><p>PC 版でもう進めているなら、今の課題を選んでください。はじめてなら、このままで大丈夫です。</p><div class="two"><button class="small" data-action="tab" data-tab="lessons">今の課題を選ぶ</button><button class="small" data-action="link">PC 版から読む</button></div></div>`}
+    ${Backup.remind(S) ? `<div class="card note row"><span>記録の控えを、しばらく取っていません<br><span class="muted">スマホの故障や、アプリの入れ直しに備えて</span></span><button class="small" data-action="link">控えを取る</button></div>` : ''}
     ${min ? `<div class="card row"><span>今日は紙で <b>${min}分</b> 描きました</span>${rec.ok ? '<span class="pill ok">今日はOK</span>' : ''}</div>` : ''}
     ${nextCard()}
     <div class="card"><h2>${min ? 'もう少し描く？' : '今日は何分描く？'}</h2>
@@ -169,9 +195,11 @@ function viewToday() {
       <div class="chips">${has('warmup') ? '<button class="link" data-action="reroll">ウォームアップを引き直す</button>' : ''}${has('drawabox') ? '<button class="link" data-action="tab" data-tab="lessons">課題を変える</button>' : ''}</div>
     </div>
     ${copyCard()}
+    ${memoryCard()}
     <div class="card"><h3>用意するもの</h3><p>${Paper.NEEDS}</p></div>
     <button class="primary big" data-action="start">始める</button>
-    <label class="toggle"><input type="checkbox" data-change="sound" ${S.settings.sound ? 'checked' : ''}>区切りで音を鳴らす（オフなら振動だけ）</label>`;
+    <label class="toggle"><input type="checkbox" data-change="sound" ${S.settings.sound ? 'checked' : ''}>区切りで音を鳴らす（オフなら振動だけ）</label>
+    <button class="link" style="width:100%" data-action="link">記録の控え・PC 版とつなぐ</button>`;
 }
 
 // ---------- 模写する絵 ----------
@@ -874,7 +902,7 @@ function viewLessons() {
   const done = Paper.doneIds(S, ALL_EX);
   const t = task();
   return `<header><h1>レッスン</h1></header>
-    <p class="muted">今の課題より前は、終えたものとしてウォームアップに出ます。進み具合は、まだ PC 版とつながっていません</p>
+    <p class="muted">今の課題より前は、終えたものとしてウォームアップに出ます。${S.pc ? `PC 版で描いた分は、${stamp(S.pc.at)} のものです` : 'PC 版の進み具合も読めます'} <button class="link" data-action="link">${S.pc ? '読み込み直す' : 'PC 版から読む'}</button></p>
     ${CURRICULUM.map((l) => `<details class="card" ${l.id === t.lesson.id ? 'open' : ''}><summary>${esc(l.title)} <span class="muted">${esc(l.name)}</span></summary>
       ${l.exercises.map((e) => `<button class="ex-row" data-action="learn" data-id="${e.id}">${Examples.has(e.id) ? thumb(e.id) : ''}<span><b>${esc(e.name)}</b><span class="muted">${esc(taskTime(EX[e.id]))}</span></span>${e.id === t.id ? '<span class="pill" style="flex:none">今の課題</span>' : done.includes(e.id) ? '<span class="muted" style="flex:none" aria-label="終えた">✓</span>' : ''}</button>`).join('')}</details>`).join('')}`;
 }
@@ -914,12 +942,121 @@ function answerQuiz(input) {
   why.textContent = `${right ? '正解。' : 'ちがいます。'}${Paper.text(q.why)}`;
 }
 
+// ---------- 記録の控え・PC 版とつなぐ ----------
+const stamp = (ms) => `${jpDate(Habit.dateKey(new Date(ms)))}${clock(ms)}`;
+const hours = (sec) => (sec >= 3600 ? `${Math.floor(sec / 3600)}時間` : '') + `${Math.floor(sec % 3600 / 60)}分`;
+/** 画面に出すわけ（{ pc, backup }）。押したあとの結果を、そのカードに出す */
+let linkNote = {};
+let linkFrom = 'today';
+function viewLink() {
+  const note = (k) => (linkNote[k] ? `<p class="said">${esc(linkNote[k])}</p>` : '');
+  const behind = Sync.ahead(S, ALL_EX) < 0;
+  const sum = Backup.summary(S.days);
+  const off = PhoneBackend.isApp ? '' : 'disabled';
+  return `<header><button class="small" data-action="link-close">← 戻る</button></header><h1>記録の控え・PC 版とつなぐ</h1>
+    <div class="card stack"><h2>PC 版の進み具合を読む</h2>
+      ${S.pc ? `<p>${stamp(S.pc.at)} の進み具合を読んであります。${S.pc.task ? `<br><span class="muted">PC 版の今の課題：${esc(EX[S.pc.task].name)}</span>` : '<br><span class="muted">PC 版では、全部の課題を終えています</span>'}</p>
+        ${behind ? `<p class="muted">スマホの今の課題（${esc(task().name)}）のほうが先へ進んでいるので、そのままにしてあります。<button class="link" data-action="task" data-id="${esc(S.pc.task)}">PC 版に合わせる</button></p>` : ''}`
+    : `<p>今の課題・終えた演習・週の目標が、PC 版と同じになります。</p>
+        <ol><li>PC 版の設定で「スマホ版でも練習する」をオンにする。作品フォルダに「${Sync.FILE}」ができる</li><li>下のボタンを押し、ドライブの作品フォルダから、そのファイルを選ぶ</li></ol>`}
+      ${note('pc')}
+      <button class="${S.pc ? '' : 'primary '}big" data-action="pc-read" ${off}>${S.pc ? '読み込み直す' : 'ファイルを選ぶ'}</button>
+      ${S.pc ? `<button class="link" data-action="pc-pick" ${off}>ファイルを選び直す</button>` : ''}
+      <p class="muted">紙で描いた日と時間は、スキャンを作品フォルダに保存すると、PC 版の記録に入ります。</p></div>
+    <div class="card stack"><h2>記録の控え</h2>
+      <p>今の記録：練習した日 ${sum.days}日・${hours(sum.sec)}<br><span class="muted">${S.backup ? `最後の控え：${stamp(S.backup.at)}` : 'まだ控えを取っていません'}</span></p>
+      ${note('backup')}
+      <button class="${S.pc ? 'primary ' : ''}big" data-action="backup" ${off}>控えを保存する</button>
+      <button class="big" data-action="restore" ${off}>控えを読み戻す</button>
+      <p class="muted">入るもの：練習した日と時間・今の課題・模写した回数。スキャンした紙・足した絵・ドライブとのつなぎは入りません。足した絵は、同じ絵を選び直せば、模写した回数がつながります。</p></div>`;
+}
+/** 1つずつ動かす（続けて押されても、ファイル選びを2回開かない） */
+let linking = false;
+async function busyLink(k, work) {
+  if (linking) return;
+  linking = true;
+  linkNote = {};
+  try {
+    linkNote[k] = await work() || '';
+  } catch (e) {
+    linkNote[k] = e.message;
+  }
+  linking = false;
+  if (view === 'link') refresh();
+}
+/** 読んだ PC 版の進み具合を記録に入れる → 知らせる言葉 */
+function takePc(text) {
+  const moved = Sync.takeNote(S, Sync.readNote(text, ALL_EX), ALL_EX);
+  saveNow();
+  return `読み込みました。${moved ? `今の課題を「${task().name}」にしました。` : ''}`;
+}
+async function pickPc() {
+  const text = await PhoneBackend.openText();
+  if (!text) return '';
+  const said = takePc(text);
+  return (await PhoneBackend.pcKeep()) ? `${said}次からは、開いたときに自動で読みます。` : `${said}このファイルの場所は覚えておけないので、次も選んでください。`;
+}
+async function readPc() {
+  let text = '';
+  if (S.pc) {
+    try {
+      text = await PhoneBackend.pcRead();
+    } catch (e) {
+      return `前に選んだファイルを読めませんでした。電波を確かめるか、「ファイルを選び直す」を押してください（${e.message}）`;
+    }
+  }
+  return text ? takePc(text) : pickPc();
+}
+/** 開いたとき：前に選んだファイルが新しくなっていたら読む。読めなければ、前に読んだもののまま */
+async function freshPc() {
+  if (!S.pc || linking || session()) return;
+  const text = await PhoneBackend.pcRead();
+  if (!text || linking || session()) return;
+  const note = Sync.readNote(text, ALL_EX);
+  if (note.at <= S.pc.at) return;
+  const moved = Sync.takeNote(S, note, ALL_EX);
+  save();
+  if (['today', 'lessons', 'link'].includes(view) && !demo) refresh();
+  if (moved) toast(`PC 版の進み具合に合わせて、今の課題を「${task().name}」にしました`);
+}
+async function saveBackup() {
+  if (S.session) record(S.session);
+  const now = Date.now();
+  if (!(await PhoneBackend.saveText(Backup.fileName(todayKey), Backup.make(S, ALL_EX, now)))) return '';
+  S.backup = { at: now, day: Habit.dateKey(new Date(now)) };
+  saveNow();
+  return '控えを保存しました。';
+}
+/** 読み戻す控え（確かめている間） */
+let restoring = null;
+async function pickBackup() {
+  const text = await PhoneBackend.openText();
+  if (!text) return '';
+  restoring = Backup.read(text, ALL_EX, (pc) => Sync.cleanNote(pc, ALL_EX));
+  const b = Backup.summary(restoring.days);
+  const now = Backup.summary(S.days);
+  sheet(`<h2 style="margin:0">この控えを読み戻しますか？</h2>
+    <p>${stamp(restoring.at)} の控え：練習した日 ${b.days}日・${hours(b.sec)}<br>今の記録：練習した日 ${now.days}日・${hours(now.sec)}</p>
+    <p class="muted">今の記録は消えません。同じ日の記録が両方にあるときは、時間の多いほうを残します。</p>
+    <div class="two"><button data-action="sheet-close">やめる</button><button class="primary" data-action="restore-ok">読み戻す</button></div>`);
+  return '';
+}
+function restore() {
+  closeSheet();
+  Backup.merge(S, restoring, ALL_EX);
+  restoring = null;
+  saveNow();
+  const sum = Backup.summary(S.days);
+  linkNote = { backup: `読み戻しました。練習した日は、合わせて ${sum.days}日・${hours(sum.sec)}です。` };
+  refresh();
+}
+
 // ---------- 画面の切り替え ----------
-const VIEWS = { today: viewToday, practice: viewPractice, papers: viewPapers, works: viewWorks, drive: viewDrive, mine: viewMine, lessons: viewLessons, learn: viewLearn };
+const VIEWS = { link: viewLink, today: viewToday, practice: viewPractice, papers: viewPapers, works: viewWorks, drive: viewDrive, mine: viewMine, lessons: viewLessons, learn: viewLearn };
 function render() {
   if (demo) { demo.destroy(); demo = null; }
   $('#view').innerHTML = VIEWS[view]();
-  document.body.classList.toggle('no-tabs', ['practice', 'learn', 'drive', 'mine'].includes(view));
+  document.body.classList.toggle('no-tabs', ['practice', 'learn', 'drive', 'mine', 'link'].includes(view));
   document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.tab === view));
   const n = Paper.unsaved(S).length;
   $('#tab-badge').hidden = !n;
@@ -954,6 +1091,7 @@ function back() {
   else if (view === 'drive') show(driveFrom);
   else if (view === 'learn') show(learnFrom);
   else if (view === 'mine') show('today');
+  else if (view === 'link') show(linkFrom);
   else if (view === 'practice' && session() && session().running) act.pause();
   else if (view === 'today' || (view === 'practice' && session())) PhoneBackend.leave().catch(() => {});
   else show('today');
@@ -1017,6 +1155,13 @@ const act = {
   'mine-more': () => { mineLimit += 30; refresh(); },
   'mine-open': (d) => openViewer(copySrc(d.id), esc(copyInfo(d.id).name), `<button data-action="mine-drop" data-id="${esc(d.id)}">この絵を外す</button>`),
   'mine-drop': (d) => dropMine(d.id),
+  link: () => { linkFrom = view; linkNote = {}; show('link'); },
+  'link-close': () => show(linkFrom),
+  'pc-read': () => busyLink('pc', readPc),
+  'pc-pick': () => busyLink('pc', pickPc),
+  backup: () => busyLink('backup', saveBackup),
+  restore: () => busyLink('backup', pickBackup),
+  'restore-ok': () => restore(),
   zoom: (d, el, ev) => zoom(ev),
   'viewer-close': () => closeViewer(),
   media: (d) => { D.media = d.media; D.limit = 40; refresh(); },
@@ -1079,7 +1224,10 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
     if (S.session) record(S.session);
     saveNow();
-  } else loop();
+  } else {
+    loop();
+    freshPc().catch(() => {});
+  }
 });
 
 // ---------- 起動 ----------
@@ -1116,4 +1264,5 @@ async function load() {
   tellNative();
   setInterval(loop, 250);
   loadDrive().catch(() => {});
+  freshPc().catch(() => {});
 })();

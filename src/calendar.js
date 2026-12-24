@@ -1,11 +1,12 @@
 'use strict';
 // 記録の画面の「カレンダー」（1か月ぶん）。
-// 日ごとに、タイマーで描いた時間・課題（演習ごとの時間と数えた形）・学んだ／完了した演習・測った線のうまさ・
+// 日ごとに、描いた時間（タイマーと紙）・課題（演習ごとの時間と数えた形）・学んだ／完了した演習・測った線のうまさ・
 // 保存した絵・ドリル・気分・メモをまとめる。
 // まとめる計算（monthGrid・dayInfo・monthSummary・level）は node のテストでも使う。
 // 画面の HTML（cellHtml・detailHtml）は main.js の esc・jpDate を使う。
 
 const Calendar = (() => {
+  const Hb = typeof Habit !== 'undefined' ? Habit : require('./habit.js');
   const pad = (n) => String(n).padStart(2, '0');
   const keyOf = (y, m, d) => `${y}-${pad(m)}-${pad(d)}`;
 
@@ -28,7 +29,7 @@ const Calendar = (() => {
 
   /**
    * その日のまとめ。ctx = { items（作品の一覧）, kindOf（作品 → 'drill' など）, rested（日の記録 → 休み券の日か） }
-   * → { key, sec, ex: { id: { sec, count } }, learned: [id], done: [id], ink: [{ path, name, ex, items }], art: { kind: 枚数 },
+   * → { key, sec, paper: { n, min }（紙で描いていなければ null）, ex: { id: { sec, count } }, learned: [id], done: [id], ink: [{ path, name, ex, items }], art: { kind: 枚数 },
    *     artTotal, gestures, heads, figures, rest, moodBefore, moodAfter, memo, any }
    */
   function dayInfo(S, key, ctx = {}) {
@@ -57,7 +58,7 @@ const Calendar = (() => {
       artTotal++;
     }
     const info = {
-      key, sec: (d && d.draw_sec) || 0, ex, learned, done, ink, art, artTotal,
+      key, sec: Hb.secOf(d), paper: (d && d.paper && d.paper.n) ? d.paper : null, ex, learned, done, ink, art, artTotal,
       gestures: (d && d.gestures) || 0, heads: (d && d.heads) || 0, figures: (d && d.figures) || 0,
       rest: !!(d && (ctx.rested ? ctx.rested(d) : d.rest)),
       moodBefore: (d && d.mood_before) || 0, moodAfter: (d && d.mood_after) || 0, memo: (d && d.memo) || '',
@@ -65,13 +66,13 @@ const Calendar = (() => {
     };
     // 描いた日（学んだだけ・休み券だけの日は入れない）
     info.drew = !!(info.sec || Object.values(ex).some((e) => e.sec || e.count) || artTotal || info.gestures || info.heads
-      || info.figures || info.checks || (d && d.ok));
+      || info.figures || info.checks || info.paper || (d && d.ok));
     info.any = !!(info.sec || Object.keys(ex).length || learned.length || done.length || ink.length || artTotal
-      || info.gestures || info.heads || info.figures || info.checks || info.rest || info.memo || (d && d.ok));
+      || info.gestures || info.heads || info.figures || info.checks || info.rest || info.memo || info.paper || (d && d.ok));
     return info;
   }
 
-  /** マスの色の濃さ（0〜4）。タイマーの分で決める。タイマーなしで何かした日は 1 */
+  /** マスの色の濃さ（0〜4）。描いた分で決める。タイマーなしで何かした日は 1 */
   function level(info) {
     const min = info.sec / 60;
     if (min >= 40) return 4;
@@ -132,7 +133,12 @@ const Calendar = (() => {
     const nm = (id) => (names[id] ? names[id].name : id);
     const rows = [];
     const exSec = Object.values(i.ex).reduce((a, e) => a + e.sec, 0);
-    if (i.sec) rows.push(['描いた時間', `タイマー ${minText(i.sec)}${exSec >= 60 ? `（うち課題 ${minText(exSec)}）` : ''}`]);
+    const timer = i.sec - (i.paper ? i.paper.min * 60 : 0);
+    const times = [
+      timer > 0 ? `タイマー ${minText(timer)}${exSec >= 60 ? `（うち課題 ${minText(exSec)}）` : ''}` : '',
+      i.paper ? `紙 ${i.paper.min ? `${minText(i.paper.min * 60)}（${i.paper.n}枚）` : `${i.paper.n}枚`}` : '',
+    ].filter(Boolean);
+    if (times.length) rows.push(['描いた時間', times.join('・')]);
     const exRows = Object.entries(i.ex).map(([id, e]) => {
       const parts = [];
       if (e.sec >= 60) parts.push(`${minText(e.sec)}`);

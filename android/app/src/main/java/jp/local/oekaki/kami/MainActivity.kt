@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.VibrationEffect
 import android.os.Vibrator
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.util.AtomicFile
 import android.view.ViewGroup
@@ -26,6 +27,7 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.addCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts.CreateDocument
 import androidx.activity.result.contract.ActivityResultContracts.OpenDocument
 import androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments
 import androidx.activity.result.contract.ActivityResultContracts.RequestPermission
@@ -76,11 +78,43 @@ class MainActivity : ComponentActivity() {
     val done = keyReply
     keyReply = null
     if (uri == null) done?.invoke(JSONObject().put("email", ""))
-    else background(done ?: {}) {
-      val text = contentResolver.openInputStream(uri)?.use { a ->
-        ByteArray(KEY_MAX).let { b -> var n = 0; while (n < b.size) { val r = a.read(b, n, b.size - n); if (r < 0) break; n += r }; b.decodeToString(0, n) }
-      }.orEmpty()
-      JSONObject().put("email", drive.connect(text))
+    else background(done ?: {}) { JSONObject().put("email", drive.connect(readText(uri, KEY_MAX))) }
+  }
+
+  /** 文字のファイルを読む（max バイトまで） */
+  private fun readText(uri: Uri, max: Int): String = contentResolver.openInputStream(uri)?.use { a ->
+    ByteArray(max).let { b -> var n = 0; while (n < b.size) { val r = a.read(b, n, b.size - n); if (r < 0) break; n += r }; b.decodeToString(0, n) }
+  } ?: throw FileNotFoundException("ファイルを開けませんでした")
+
+  /** 最後に選んだ文字のファイル（中身を確かめた画面が pc_keep を頼むと、次から選ばずに読めるようにする） */
+  private var opened: Uri? = null
+  private var openReply: ((JSONObject) -> Unit)? = null
+  private val openText = registerForActivityResult(OpenDocument()) { uri ->
+    val done: (JSONObject) -> Unit = openReply ?: {}
+    openReply = null
+    opened = uri
+    if (uri == null) done(JSONObject().put("text", ""))
+    else background(done) { JSONObject().put("text", readText(uri, TEXT_MAX)) }
+  }
+  /** PC 版の進み具合のファイルの場所 */
+  private val pcFile by lazy { File(noBackupFilesDir, "pc") }
+
+  /** 保存する中身。保存先を選んでいる間にこのアプリが止められても書けるように、先にファイルにしておく */
+  private val toSave by lazy { File(noBackupFilesDir, "to-save") }
+  private var saveReply: ((JSONObject) -> Unit)? = null
+  private val saveText = registerForActivityResult(CreateDocument("application/json")) { uri ->
+    val done: (JSONObject) -> Unit = saveReply ?: {}
+    saveReply = null
+    if (uri == null) done(JSONObject().put("saved", false))
+    else background(done) {
+      try {
+        contentResolver.openOutputStream(uri, "wt")!!.use { a -> toSave.inputStream().use { it.copyTo(a) } }
+      } catch (e: Exception) {
+        // 空のファイルを、控えのように残さない
+        try { DocumentsContract.deleteDocument(contentResolver, uri) } catch (_: Exception) { /* 消せない場所 */ }
+        throw e
+      }
+      JSONObject().put("saved", true)
     }
   }
 
@@ -236,6 +270,17 @@ class MainActivity : ComponentActivity() {
       "mine_add" -> { val u = picked[q.getInt("n")]; background(done) { ok.put("file", drive.addMine(u)) } }
       "mine_end" -> { picked = emptyList(); done(ok) }
       "mine_drop" -> background(done) { drive.dropMine(q.getString("file")); ok }
+      "open_text" -> { openReply = done; openText.launch(arrayOf("*/*")) }
+      "save_text" -> { toSave.writeText(q.getString("text")); saveReply = done; saveText.launch(q.getString("name")) }
+      "pc_keep" -> {
+        // 場所によっては覚えられない（そのときは、毎回選んでもらう）
+        val kept = opened?.let { u ->
+          try { contentResolver.takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION); pcFile.writeText(u.toString()); true } catch (_: SecurityException) { false }
+        } ?: false
+        if (!kept) pcFile.delete()
+        done(ok.put("kept", kept))
+      }
+      "pc_read" -> background(done) { ok.put("text", if (pcFile.exists()) readText(Uri.parse(pcFile.readText()), TEXT_MAX) else "") }
       "leave" -> { moveTaskToBack(true); done(ok) }
       else -> throw Exception("知らない頼みごとです")
     }
@@ -328,6 +373,8 @@ class MainActivity : ComponentActivity() {
     const val HOST = "appassets.androidplatform.net"
     /** 鍵のファイルは 3KB くらい。まちがえて大きなファイルを選んでも、全部は読まない */
     const val KEY_MAX = 64 * 1024
+    /** 控えは、毎日描いても1年で 200KB くらい */
+    const val TEXT_MAX = 8 * 1024 * 1024
     const val DRIVE = "com.google.android.apps.docs"
   }
 }
