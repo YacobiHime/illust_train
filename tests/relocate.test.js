@@ -97,3 +97,10 @@ test('模写の絵が作品と同じフォルダにあれば、いっしょに�
 test('大きさの書き方', () => {
   assert.deepStrictEqual([0, 1500, 5 * 1024 * 1024, 300 * 1024 * 1024, 3.25 * 1024 ** 3].map(Relocate.sizeText), ['0KB', '2KB', '5.0MB', '300MB', '3.3GB']);
 });
+
+test('写さなかったリンクのフォルダの中を指している記録は、元の場所のまま', () => {
+  const m = { ...move, links: [`${OLD}\\手本`] };
+  assert.strictEqual(Relocate.target(`${OLD}\\手本\\a.png`, m), null);
+  assert.strictEqual(Relocate.target(`${OLD}\\手本`, m), null);
+  assert.strictEqual(Relocate.target(`${OLD}\\手本2\\a.png`, m), `${NEW}\\手本2\\a.png`);
+});

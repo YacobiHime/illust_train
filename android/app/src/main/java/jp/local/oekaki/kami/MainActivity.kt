@@ -107,11 +107,15 @@ class MainActivity : ComponentActivity() {
     saveReply = null
     if (uri == null) done(JSONObject().put("saved", false))
     else background(done) {
+      // 新しく作ったばかりか（前の控えに上書きするのではないか）
+      val fresh = try {
+        contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { it.moveToFirst() && !it.isNull(0) && it.getLong(0) == 0L } ?: false
+      } catch (_: Exception) { false }
       try {
         contentResolver.openOutputStream(uri, "wt")!!.use { a -> toSave.inputStream().use { it.copyTo(a) } }
       } catch (e: Exception) {
-        // 空のファイルを、控えのように残さない
-        try { DocumentsContract.deleteDocument(contentResolver, uri) } catch (_: Exception) { /* 消せない場所 */ }
+        // 空のファイルを、控えのように残さない。前の控えは消さない
+        if (fresh) try { DocumentsContract.deleteDocument(contentResolver, uri) } catch (_: Exception) { /* 消せない場所 */ }
         throw e
       }
       JSONObject().put("saved", true)
@@ -141,13 +145,25 @@ class MainActivity : ComponentActivity() {
   // スキャンの画面を出している間にこのアプリが止められても、開き直したときにここへ結果が届く
   private val scanDone = registerForActivityResult(StartIntentSenderForResult()) { r ->
     val files = JSONArray()
+    var lost = 0
+    var why = ""
     r.data?.let { GmsDocumentScanningResult.fromActivityResultIntent(it) }?.pages?.forEachIndexed { i, p ->
       // もらった画像は一時的なものなので、すぐアプリの中に写す
+      // 写し終えたものだけを .jpg にする（途中で止まったものを、紙として数えない）
       val f = File(scans, "%d_%02d.jpg".format(System.currentTimeMillis(), i))
-      contentResolver.openInputStream(p.imageUri)?.use { a -> f.outputStream().use { a.copyTo(it) } }
-      files.put(f.name)
+      val part = File(scans, "${f.name}.part")
+      try {
+        contentResolver.openInputStream(p.imageUri)!!.use { a -> part.outputStream().use { a.copyTo(it) } }
+        check(part.renameTo(f)) { "名前を付けられませんでした" }
+        files.put(f.name)
+      } catch (e: Exception) {
+        part.delete()
+        lost++
+        why = e.message ?: e.javaClass.simpleName
+      }
     }
-    scanReply?.invoke(JSONObject().put("files", files))
+    // 待っている間に画面が作り直されていたら、新しい画面に知らせる
+    scanReply?.invoke(JSONObject().put("files", files).put("lost", lost).put("why", why)) ?: tell("scanned")
     scanReply = null
   }
 
@@ -203,7 +219,16 @@ class MainActivity : ComponentActivity() {
     val ok = JSONObject()
     when (q.getString("cmd")) {
       "ready" -> { done(ok); tell("insets", insets) }
-      "load_state" -> done(ok.put("text", try { state.readFully().decodeToString() } catch (_: FileNotFoundException) { "" }))
+      "load_state" -> done(ok.put("text", try { state.readFully().decodeToString() } catch (e: FileNotFoundException) {
+        // ファイルがあるのに開けないときは、「まだ記録が無い」ことにしない（空の記録で上書きしてしまう）
+        if (state.baseFile.exists() || File("${state.baseFile.path}.bak").exists()) throw e
+        ""
+      }))
+      "set_aside" -> {
+        val bad = File(filesDir, "state-bad-${System.currentTimeMillis()}.json")
+        check(!state.baseFile.exists() || state.baseFile.renameTo(bad)) { "よけられませんでした" }
+        done(ok)
+      }
       "save_state" -> {
         val out = state.startWrite()
         try {
@@ -216,7 +241,7 @@ class MainActivity : ComponentActivity() {
         done(ok)
       }
       "scan" -> scan(done)
-      "scans" -> done(ok.put("files", JSONArray(scans.list().orEmpty().sorted())))
+      "scans" -> done(ok.put("files", JSONArray(scans.list().orEmpty().filter { it.endsWith(".jpg") }.sorted())))
       "delete_scans" -> {
         val a = q.getJSONArray("files")
         for (i in 0 until a.length()) scanFile(a.getString(i)).delete()
@@ -294,6 +319,11 @@ class MainActivity : ComponentActivity() {
   @SuppressLint("SetJavaScriptEnabled")
   override fun onCreate(b: Bundle?) {
     super.onCreate(b)
+    // 入れた直後の「開く」から始めたあとホームから開くと、スキャンなどの上に2つ目が重なることがある。前のものに戻る
+    if (!isTaskRoot && intent.action == Intent.ACTION_MAIN && intent.hasCategory(Intent.CATEGORY_LAUNCHER)) {
+      finish()
+      return
+    }
     // 上は明るい紙の色、下は暗いタブの色（phone.css）に合わせる
     enableEdgeToEdge(SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
     if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {

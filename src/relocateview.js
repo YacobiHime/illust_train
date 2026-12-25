@@ -38,7 +38,7 @@ const RelocateView = (() => {
         ${p.from.length ? `<span class="muted">今の場所</span><div>${paths(p.from.map((f) => f.dir))}${p.from.some((f) => f.template) ? '<p class="note">ひな形のあるフォルダからは、ひな形と <code>oekaki_</code> で始まるキャンバスだけを写します。</p>' : ''}</div>` : ''}
         <span class="muted">新しい場所</span><div>${paths([p.to])}</div>
       </div>
-      ${bad ? `<p class="danger-text">同じ名前で中身の違うファイルが ${bad}個 あるので、引っ越せません。どちらかの名前を変えるか、別の場所を選んでください。</p>${names(p.conflicts)}`
+      ${bad ? `<p class="danger-text">同じ名前で中身の違うファイルが ${bad}個 あるので、引っ越せません。どちらかの名前を変えるか、別の場所を選んでください。</p>${names(p.conflicts)}<p class="note">前の引っ越しが途中で止まったあとに描き足した絵なら、<b>新しい場所のほう</b>の名前を変えると（例：うしろに <code>_前</code> を付ける）、元のほうを写せます。</p>`
     : `<p>${what}${p.files && p.already ? `ほかの ${p.already}個 は、もう同じものがあります。` : ''}</p>`}
       ${p.links.length ? `<p class="note">ほかの場所を指しているフォルダ（リンク）は写しません：</p>${names(p.links)}` : ''}
       ${bad ? '' : '<p class="note">SAI2 を開いているときは、絵を保存して閉じてから押してください。写している間は、パソコンの電源を切らないでください（止まっても、もう一度やれば続きから写せます）。</p>'}
@@ -62,7 +62,7 @@ const RelocateView = (() => {
       <ul class="mv-list">
         <li>${r.copied}個 を写しました${r.already ? `（${r.already}個 はもうありました）` : ''}</li>
         ${drive ? '<li>エクスプローラーでこのフォルダを右クリックして、「オフライン アクセス」→「オフラインで使用可能」にしておくと、SAI2 で開くのが速くなり、ネットが無いときも描けます</li>' : ''}
-        ${old.length ? '<li>元のフォルダはそのまま残してあります。作品の画面で絵が見られることと、Google ドライブなどに上がり終わったことを確かめてから、自分で消してください</li>' : ''}
+        ${old.length ? '<li>元のフォルダはそのまま残してあります。作品の画面で絵が見られることと、Google ドライブなどに上がり終わったことを確かめてから、フォルダの名前のうしろに <code>_旧</code> を付けてください（まちがえて古いほうに描き足すのを防げます）。しばらく使って困らなければ、自分で消してください</li><li>SAI2 の「最近使ったファイル」には、古い場所の絵が残っています。続きは、このアプリの「続きを描く」か、新しいフォルダから開いてください。絵を書き出すときも、場所が新しいフォルダになっているか見てください</li>' : ''}
       </ul>
       ${r.redated.length ? `<p class="danger-text">更新日時を移せなかったので、次の絵は並ぶ日が変わります。名前に日付（例：<code>2026-12-11_箱.png</code>）を入れると直せます。</p>${names(r.redated)}` : ''}
       <div class="mv-buttons"><button class="primary" data-action="mv-gallery">作品の画面を見る</button>${old.length ? '<button data-action="mv-reveal">元のフォルダを開く</button>' : ''}<button data-action="mv-close">閉じる</button></div>`;

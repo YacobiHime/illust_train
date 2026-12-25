@@ -7,7 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const src = path.join(__dirname, '..', 'src');
-const vrm = fs.readFileSync(path.join(src, 'vendor/three/three-vrm.module.min.js'), 'utf8');
+const vrm = fs.readFileSync(path.join(src, 'vendor/three/three-vrm.module.min.js'), 'utf8').replace(/\r\n/g, '\n');
 /** 文字列（`…`）の中のシェーダーを取り出す */
 function shaderWith(mark) {
   const i = vrm.indexOf(mark);

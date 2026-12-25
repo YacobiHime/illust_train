@@ -159,7 +159,7 @@ async fn scan_folder(app: AppHandle, dir: String) -> Result<Vec<Artwork>, String
 #[tauri::command]
 async fn scan_papers(dir: String) -> Result<Vec<Artwork>, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        artworks::scan(&dir).map(|v| v.into_iter().filter(|a| a.rel.contains("oekaki_")).collect())
+        artworks::scan_all(&dir).map(|v| v.into_iter().filter(|a| a.rel.contains("oekaki_")).collect())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -199,8 +199,7 @@ fn saved_settings(app: &AppHandle) -> state::Settings {
 async fn create_piece(app: AppHandle, name: String, template: Option<String>) -> Result<pieces::Made, String> {
     let settings = saved_settings(&app);
     tauri::async_runtime::spawn_blocking(move || {
-        let dir = settings.canvas_dir.as_deref().map(str::trim).filter(|d| !d.is_empty()).map(std::path::PathBuf::from);
-        let dir = dir.or_else(sai2::default_canvas_dir).ok_or("作品を置くフォルダが分かりません")?;
+        let dir = sai2::canvas_dir(&settings)?;
         let template = template.filter(|t| !t.trim().is_empty());
         pieces::create(&dir, &name, template.as_deref(), &settings.canvas_size)
     })
@@ -263,6 +262,9 @@ async fn run_relocate(app: AppHandle, dir: String) -> Result<relocate::Moved, St
                 let _ = app.emit("relocate-progress", [n as u64, all as u64, bytes, all_bytes]);
             }
         })?;
+        if sai2::is_running(&settings) {
+            return Err("写している間に SAI2 が開かれました。描いた絵を保存して SAI2 を閉じてから、もう一度押してください（写したものはそのまま使えます）".into());
+        }
         // このあと画面側が記録を書き換えるので、その前の記録を残しておく
         state::keep_copy(&app, "before-move")?;
         Ok(moved)

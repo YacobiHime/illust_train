@@ -19,6 +19,8 @@ const Relocate = (() => {
    * template があるフォルダからは、ひな形と、そのとなりの日付のキャンバス（oekaki_…）だけを写している
    */
   function target(path, move) {
+    // リンクのフォルダの中身は写していない
+    if (typeof path === 'string' && (move.links || []).some((l) => inside(path, l) !== null || St.sameDir(l, path))) return null;
     for (const f of move.from) {
       const rest = typeof path === 'string' ? inside(path, f.dir) : null;
       if (rest === null) continue;

@@ -52,10 +52,13 @@ const fmt = (ms) => {
 };
 
 // ---------- 保存 ----------
+/** 記録を読み終えたか。読む前や読めなかったときは、空の記録で上書きしないよう、保存も操作もさせない */
+let loaded = false;
 let saveTimer = null;
 function saveNow() {
   clearTimeout(saveTimer);
   saveTimer = null;
+  if (!loaded) return;
   PhoneBackend.save(JSON.stringify(S)).catch((e) => toast(`記録を保存できませんでした：${e.message}`));
 }
 function save() {
@@ -268,12 +271,18 @@ async function draw() {
 }
 function pickCopy(id) {
   Paper.day(S, todayKey).copy_pick = id;
+  const s = session();
+  if (s && s.day === todayKey) {
+    const i = s.items.findIndex((it) => it.freeTitle === COPY_TITLE);
+    s.copy = id;
+    s.copy_from = i < 0 ? 0 : s.got[i]; // 前に選んでいた絵で描いた分は、この絵に数えない
+  }
   save();
   closeViewer();
   if (view === 'today') refresh();
 }
-/** 練習の項目で模写する絵の id（その日に選んだもの） */
-const copyOf = (s, it) => (it.kind === 'free' && it.freeTitle === COPY_TITLE ? (S.days[s.day] || {}).copy_pick || '' : '');
+/** 練習の項目で模写する絵の id（練習を始めたときに選んでいたもの。終えたあとで選び直しても変わらない） */
+const copyOf = (s, it) => (it.kind === 'free' && it.freeTitle === COPY_TITLE ? s.copy || '' : '');
 function copyHtml(id) {
   const x = copyInfo(id);
   const flat = x.folder.replace(/\s/g, '');
@@ -287,7 +296,7 @@ function record(s) {
   Paper.record(S, s);
   s.items.forEach((it, i) => {
     const id = copyOf(s, it);
-    if (id && s.got[i] >= MIN) Drive.markCopied(S, id, copyInfo(id).name, s.day);
+    if (id && s.got[i] - (s.copy_from || 0) >= MIN) Drive.markCopied(S, id, copyInfo(id).name, s.day);
   });
 }
 
@@ -390,6 +399,7 @@ async function startSession() {
   const items = buildMenu().map((it) => ({ ...it }));
   notifyOk = await PhoneBackend.askNotify().catch(() => false);
   S.session = Session.create(items, todayKey);
+  S.session.copy = Paper.day(S, todayKey).copy_pick || '';
   Session.start(S.session, Date.now());
   starting = false;
   tellNative();
@@ -492,9 +502,26 @@ function answerAway(min) {
 
 // ---------- 紙を残す ----------
 /** 新しく撮った紙を付ける日：終えたばかりの練習の日（日付をまたいだとき）か、今日 */
-function scanDay() {
+function scanDay(at = new Date()) {
   const s = S.session;
-  return s && s.day === Habit.addDaysKey(todayKey, -1) && new Date().getHours() < 5 ? s.day : todayKey;
+  const key = Habit.dateKey(at);
+  return s && s.day === Habit.addDaysKey(key, -1) && at.getHours() < 5 ? s.day : key;
+}
+/** アプリの中にあるのに一覧に無い紙を足す（スキャン中にアプリや画面が止められたとき）。描いた日は、撮った時刻（名前の数字）から */
+function takeFound(files) {
+  return files.flatMap((f) => {
+    const ms = Number((/^(\d{13})_/.exec(f) || [])[1]);
+    return Paper.addScans(S, [f], ms && ms <= Date.now() ? scanDay(new Date(ms)) : scanDay(), S.session);
+  });
+}
+/** 画面が開いている間に、返事の相手がいないまま届いたスキャン */
+async function lateScans() {
+  if (!loaded || scanning) return;
+  const added = takeFound(await PhoneBackend.scans());
+  if (!added.length) return;
+  save();
+  if (!session()) show('papers');
+  else toast('撮った紙を「紙」に入れました');
 }
 async function scan() {
   if (scanning) return;
@@ -506,8 +533,10 @@ async function scan() {
   }
   saveNow();
   try {
-    const added = Paper.addScans(S, await PhoneBackend.scan(), scanDay(), S.session);
-    if (added.length || view === 'papers') show('papers');
+    const r = await PhoneBackend.scan();
+    const added = Paper.addScans(S, r.files, scanDay(), S.session);
+    if (added.length || r.lost || view === 'papers') show('papers');
+    if (r.lost) toast(`${r.lost}枚をスマホに入れられませんでした（${r.why}）。空き容量を確かめて、もう一度撮ってください`);
   } catch (e) {
     show('papers');
     toast(`スキャンを開けませんでした（${e.message}）。下の「Drive アプリで撮る」が使えます`);
@@ -530,8 +559,8 @@ function viewPapers() {
     </div>`;
   return `
     <header><h1>描いた紙を残す</h1>${Paper.minutes(S, todayKey) ? `<span class="pill ok">今日 ${Paper.minutes(S, todayKey)}分</span>` : ''}</header>
-    ${sending.length ? `<div class="card note"><p><b>Drive に保存できましたか？</b></p><p class="muted">${sending.map((x) => esc(Paper.nameOf(S, x))).join('<br>')}</p>
-      <div class="two" style="margin-top:8px"><button data-action="sent" data-ok="0">まだ</button><button class="primary" data-action="sent" data-ok="1">保存できた</button></div></div>` : ''}
+    ${sending.length ? `<div class="card note"><p><b>Drive に入っていますか？</b></p><p class="muted">Drive アプリで見てから答えてください。電波が無いと、あとから入ります</p><p class="muted">${sending.map((x) => esc(Paper.nameOf(S, x))).join('<br>')}</p>
+      <div class="two" style="margin-top:8px"><button data-action="sent" data-ok="0">まだ</button><button class="primary" data-action="sent" data-ok="1">入っている</button></div></div>` : ''}
     ${list.map(card).join('')}
     ${list.length ? `<button class="primary big" data-action="send">Drive に保存（${list.length}枚）</button>
       <p class="muted center">Drive アプリの保存画面が開きます。アカウントと場所（お絵描き練習）を見て「保存」を押します</p>
@@ -545,13 +574,14 @@ function viewPapers() {
 async function sendToDrive() {
   const list = Paper.unsaved(S).filter((x) => !S.sending.includes(x.file));
   if (!list.length) return;
-  S.sending = list.map((x) => x.file);
+  const files = list.map((x) => x.file);
+  S.sending = [...S.sending, ...files]; // まだ答えていない前の分も残す
   saveNow();
   try {
     const r = await PhoneBackend.sendToDrive(list.map((x) => ({ file: x.file, name: Paper.nameOf(S, x) })));
     if (!r.drive) toast('Drive アプリが見つからないので、保存先を選ぶ画面を開きました');
   } catch (e) {
-    S.sending = [];
+    S.sending = S.sending.filter((f) => !files.includes(f));
     toast(`Drive アプリに渡せませんでした：${e.message}`);
   }
   save();
@@ -670,6 +700,7 @@ async function takeMine(names) {
 function dropOffer(d, gone) {
   d.copy_offer = (d.copy_offer || []).filter((id) => !gone(id));
   if (d.copy_pick && gone(d.copy_pick)) d.copy_pick = '';
+  if (S.session && S.session.copy && gone(S.session.copy)) S.session.copy = '';
 }
 async function dropMine(id) {
   try {
@@ -1085,6 +1116,7 @@ function closeSheet() { $('#sheet').hidden = true; }
 
 /** 戻るボタン */
 function back() {
+  if (!loaded) { PhoneBackend.leave().catch(() => {}); return; }
   if (away) return;
   if (!$('#sheet').hidden) closeSheet();
   else if (!$('#viewer').hidden) closeViewer();
@@ -1193,10 +1225,12 @@ const act = {
   url: (d) => PhoneBackend.openUrl(d.url).catch((e) => toast(e.message)),
 };
 document.addEventListener('click', (ev) => {
+  if (!loaded) return;
   const el = ev.target.closest('[data-action]');
   if (el && act[el.dataset.action]) act[el.dataset.action](el.dataset, el, ev);
 });
 document.addEventListener('change', (ev) => {
+  if (!loaded) return;
   const el = ev.target;
   const kind = el.dataset.change;
   if (kind === 'free') { freeOnly = el.checked; refresh(); }
@@ -1220,6 +1254,7 @@ document.addEventListener('error', (ev) => {
   if (ev.target.tagName === 'IMG') ev.target.parentElement.classList.add('noimg');
 }, true);
 document.addEventListener('visibilitychange', () => {
+  if (!loaded) return;
   step({ quiet: !document.hidden });
   if (document.hidden) {
     if (S.session) record(S.session);
@@ -1227,6 +1262,7 @@ document.addEventListener('visibilitychange', () => {
   } else {
     loop();
     freshPc().catch(() => {});
+    lateScans().catch(() => {});
   }
 });
 
@@ -1234,25 +1270,36 @@ document.addEventListener('visibilitychange', () => {
 async function load() {
   const text = await PhoneBackend.load();
   if (!text) return S;
-  const d = JSON.parse(text);
+  let d = null;
+  try { d = JSON.parse(text); } catch (_) { /* 下で断る */ }
+  if (!d || typeof d !== 'object' || !d.days) throw Object.assign(new Error('記録のファイルが壊れています'), { broken: true });
   return { ...S, ...d, settings: { ...S.settings, ...d.settings } };
+}
+/** 記録を読めなかったとき。読み直すか、壊れたファイルをよけて始める（よけたファイルは残す。控えがあれば、そのあと読み戻せる） */
+function cannotLoad(e) {
+  $('#view').innerHTML = `<div class="card stack"><h2 style="margin:0">記録を読めませんでした</h2><p>${esc(e.message)}</p>
+    <button class="primary big" id="load-again">もう一度読む</button>
+    ${e.broken ? '<p class="muted">何度読んでも直らないときは、壊れた記録を別の名前で残して、新しく始められます。控えがあれば、そのあと「控えを読み戻す」で戻せます。</p><button class="big" id="load-aside">壊れた記録をよけて始める</button>' : ''}</div>`;
+  $('#load-again').onclick = () => location.reload();
+  if (e.broken) $('#load-aside').onclick = () => PhoneBackend.setAside().then(() => location.reload(), (x) => toast(x.message));
 }
 (async () => {
   PhoneBackend.on('back', back);
+  PhoneBackend.on('scanned', () => lateScans().catch(() => {}));
   PhoneBackend.on('insets', (m) => { for (const k of ['top', 'bottom', 'left', 'right']) document.documentElement.style.setProperty(`--${k}`, `${m[k]}px`); });
   await PhoneBackend.ready();
   try {
     S = await load();
   } catch (e) {
-    // 読めないまま使うと、空の記録で上書きしてしまう
-    $('#view').textContent = `記録を読めませんでした。アプリを開き直してください（${e.message}）`;
+    cannotLoad(e);
     return;
   }
+  loaded = true;
   closeStale();
   if (PhoneBackend.isApp) {
     // スキャン中にアプリが止められていたら、撮った紙がここで見つかる
     const files = await PhoneBackend.scans();
-    const found = Paper.addScans(S, files, scanDay(), S.session);
+    const found = takeFound(files);
     S.scans = S.scans.filter((x) => files.includes(x.file));
     S.sending = S.sending.filter((f) => files.includes(f));
     const old = Paper.expired(S, todayKey).map((x) => x.file);

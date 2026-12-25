@@ -48,9 +48,21 @@ pub fn scan_with(dir: &str, previews: Option<&Path>, pieces: &[Piece]) -> Result
         return Err(format!("フォルダが見つかりません: {dir}"));
     }
     let mut out = Vec::new();
-    walk(&root, &root, 0, previews, pieces, &mut out);
+    walk(&root, &root, 0, previews, pieces, &mut out, &mut None);
     out.sort_by(|a, b| b.date.cmp(&a.date).then(b.mtime.cmp(&a.mtime)));
     Ok(out)
+}
+
+/// 記録に使うとき用：1つでも読めないフォルダやファイルがあれば、足りない一覧を返さずにエラーにする
+/// （ドライブが一時的に読めないだけで、その日の枚数や分が減らないように）
+pub fn scan_all(dir: &str) -> Result<Vec<Artwork>, String> {
+    let root = PathBuf::from(dir);
+    let (mut out, mut missed) = (Vec::new(), None);
+    walk(&root, &root, 0, None, &[], &mut out, &mut missed);
+    match missed {
+        Some(p) => Err(format!("読めないところがありました：{}", p.display())),
+        None => Ok(out),
+    }
 }
 
 /// 見本の大きさ（長い辺）
@@ -125,18 +137,32 @@ pub fn psd_preview(path: &Path, len: u64, mtime: i64, dir: &Path) -> Option<Path
     Some(png)
 }
 
-fn walk(root: &Path, dir: &Path, depth: usize, previews: Option<&Path>, pieces: &[Piece], out: &mut Vec<Artwork>) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    for entry in entries.flatten() {
+fn walk(root: &Path, dir: &Path, depth: usize, previews: Option<&Path>, pieces: &[Piece], out: &mut Vec<Artwork>, missed: &mut Option<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        // Windows が隠しているフォルダは、いつも読めない
+        let name = dir.file_name().unwrap_or_default().to_string_lossy().to_lowercase();
+        if !name.starts_with('$') && name != "system volume information" {
+            missed.get_or_insert_with(|| dir.to_path_buf());
+        }
+        return;
+    };
+    for entry in entries {
+        let Ok(entry) = entry else {
+            missed.get_or_insert_with(|| dir.to_path_buf());
+            continue;
+        };
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().to_string();
         if name.starts_with('.') {
             continue;
         }
-        let Ok(meta) = entry.metadata() else { continue };
+        let Ok(meta) = entry.metadata() else {
+            missed.get_or_insert(path);
+            continue;
+        };
         if meta.is_dir() {
             if depth < MAX_DEPTH {
-                walk(root, &path, depth + 1, previews, pieces, out);
+                walk(root, &path, depth + 1, previews, pieces, out, missed);
             }
             continue;
         }
@@ -324,6 +350,18 @@ mod tests {
         // 2回目は作り直さない（同じ見本）／お手本用の scan には PSD は出ない
         assert_eq!(scan_with(dir.to_str().unwrap(), Some(&prev), &[]).unwrap()[0].path, items[0].path);
         assert!(scan(dir.to_str().unwrap()).unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn scan_all_refuses_an_incomplete_list() {
+        let base = std::env::temp_dir().join(format!("oekaki-scan-all-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::write(base.join("oekaki_2026-12-24_課題_紙1_計30分.jpg"), b"x").unwrap();
+        let dir = base.to_str().unwrap();
+        assert_eq!(scan_all(dir).unwrap().len(), 1);
+        assert!(scan_all(base.join("無い").to_str().unwrap()).is_err());
         let _ = std::fs::remove_dir_all(&base);
     }
 

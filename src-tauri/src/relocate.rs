@@ -55,6 +55,8 @@ pub struct Moved {
     pub already: usize,
     /// 更新日時を移せず、名前にも日付が無いので、並ぶ日が変わる絵
     pub redated: Vec<String>,
+    /// 写さなかったリンクのフォルダ（この中を指している記録は、書き換えない）
+    pub links: Vec<String>,
 }
 
 struct Item {
@@ -299,14 +301,25 @@ fn copy_one(it: &Item, dest: &Path) -> io::Result<bool> {
     Ok(same_time(dest, it.mtime))
 }
 
+/// 今あるファイルの一覧（場所・大きさ・更新日時）。写している間に変わっていないかを見比べるため
+fn listing(from: &[Source]) -> Result<Vec<(PathBuf, u64, SystemTime)>, String> {
+    let mut items = Vec::new();
+    for s in from {
+        collect(Path::new(&s.dir), Path::new(&s.dir), s.template.as_deref(), &mut items, &mut Vec::new())?;
+    }
+    Ok(items.into_iter().map(|i| (i.src, i.len, i.mtime)).collect())
+}
+
 /// 写す。progress … (写した数, 全部の数, 写した大きさ, 全部の大きさ)
 pub fn run(from: Vec<Source>, to: &Path, mut progress: impl FnMut(usize, usize, u64, u64)) -> Result<Moved, String> {
+    let mine: Vec<Source> = from.iter().filter(|s| !within(to, Path::new(&s.dir))).cloned().collect();
+    let before = listing(&mine)?;
     let (plan, todo) = look(from, to)?;
     if !plan.conflicts.is_empty() {
         return Err(format!("同じ名前で中身の違うファイルがあるので、写しませんでした：{}", plan.conflicts.join("、")));
     }
     fs::create_dir_all(to).map_err(|e| format!("新しい場所にフォルダを作れませんでした（{e}）"))?;
-    let mut moved = Moved { from: plan.from, to: plan.to, already: plan.already, ..Default::default() };
+    let mut moved = Moved { from: plan.from, to: plan.to, already: plan.already, links: plan.links, ..Default::default() };
     let mut bytes = 0;
     progress(0, todo.len(), 0, plan.bytes);
     for it in &todo {
@@ -318,6 +331,13 @@ pub fn run(from: Vec<Source>, to: &Path, mut progress: impl FnMut(usize, usize, 
         moved.copied += 1;
         bytes += it.len;
         progress(moved.copied, todo.len(), bytes, plan.bytes);
+    }
+    // 写し終えたあとで描き足した絵があると、古いほうを使い続けてしまう。引っ越したことにせず、やり直してもらう
+    let after = listing(&mine)?;
+    if after != before {
+        let name = after.iter().find(|x| !before.contains(x)).or_else(|| before.iter().find(|x| !after.contains(x)));
+        let name = name.map(|x| text(&x.0)).unwrap_or_default();
+        return Err(format!("写している間に、元のフォルダの絵が変わりました：{name}　元の絵と記録はそのままです。ほかのアプリで描いていないか確かめて、もう一度押してください"));
     }
     Ok(moved)
 }
@@ -336,6 +356,26 @@ mod tests {
         fs::create_dir_all(p.parent().unwrap()).unwrap();
         fs::write(p, body).unwrap();
     }
+    #[test]
+    fn changes_during_the_copy_stop_the_move() {
+        let base = temp("changed");
+        let (old, new) = (base.join("old"), base.join("new"));
+        put(&old.join("a.psd"), "v1");
+        put(&old.join("b.psd"), "b");
+        // 写したあとの絵に描き足した
+        let e = run(all(&old), &new, |n, _, _, _| if n == 1 { put(&old.join("a.psd"), "v2 edited") }).unwrap_err();
+        assert!(e.contains("a.psd") && e.contains("元の絵と記録はそのまま"), "{e}");
+        // 描き足したほうを選べるように、ぶつかったものとして出る。新しい場所のほうの名前を変えれば続けられる
+        assert_eq!(plan(all(&old), &new).unwrap().conflicts, vec!["a.psd".to_string()]);
+        fs::rename(new.join("a.psd"), new.join("a_前.psd")).unwrap();
+        // 途中で絵が増えた
+        let e = run(all(&old), &new, |n, _, _, _| if n == 1 { put(&old.join("late.png"), "x") }).unwrap_err();
+        assert!(e.contains("late.png"), "{e}");
+        run(all(&old), &new, quiet).unwrap();
+        assert_eq!((read(&new.join("a.psd")), read(&new.join("late.png"))), ("v2 edited".into(), "x".into()));
+        let _ = fs::remove_dir_all(&base);
+    }
+
     fn all(dir: &Path) -> Vec<Source> {
         vec![Source { dir: text(dir), template: None }]
     }

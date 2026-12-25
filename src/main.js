@@ -1579,8 +1579,13 @@ async function armWatch(dir) {
 }
 
 /** 作品一覧を読み込む。rearm=true（「読み込み直す」）なら監視もやり直す */
+let gallerySeq = 0;
+let galleryShown = 0;
 async function loadGallery(rearm = false) {
+  // 読んでいる間にフォルダを変えた・読み直したときは、あとから届いた古い一覧を使わない
+  const seq = ++gallerySeq;
   const dir = S.settings.watch_dir;
+  const old = () => dir !== S.settings.watch_dir || seq < galleryShown;
   $('#watch-dir').textContent = dir || '未設定';
   if (!Backend.isTauri) {
     $('#gallery').innerHTML = '<div class="card empty">作品の一覧はアプリ版（Tauri）で使えます。</div>';
@@ -1602,18 +1607,22 @@ async function loadGallery(rearm = false) {
   };
   if (rearm || G.armedDir !== dir) {
     const err = await armWatch(dir);
+    if (old()) return;
     if (err) { showError(err); return; }
   }
   try {
-    G.items = await Backend.scan(dir);
+    const items = await Backend.scan(dir);
+    if (old()) return;
+    galleryShown = seq;
+    G.items = items;
     // 消えたファイルを比較から外し、残ったものは最新の情報に差し替える
     G.compare = G.compare.map((c) => (c && G.items.find((i) => i.rel === c.rel)) || null);
   } catch (e) {
-    showError(String(e));
+    if (!old()) showError(String(e));
     return;
   }
   renderGallery();
-  takePapers(G.items);
+  readPapers(rearm).catch(() => {});
 }
 
 /** 作品の種類：自分で付けたもの。無ければ、項目ごとのキャンバスの名前から */
@@ -2060,16 +2069,17 @@ function takePapers(items) {
 }
 let papersBusy = false;
 let papersAgain = false;
-/** 作品フォルダの紙の絵を探す（作品の画面を開いていないとき用。描いている間はしない） */
-async function readPapers() {
+/** 作品フォルダの紙の絵を探す（作品の画面を開いていないとき用。描いている間はしない）。tell … 読めないところがあったら知らせる */
+async function readPapers(tell = false) {
   if (!Backend.isTauri || !S.settings.watch_dir || loadFailed || T.running) return;
   if (papersBusy) { papersAgain = true; return; }
   papersBusy = true;
   do {
     papersAgain = false;
     const dir = S.settings.watch_dir;
-    const items = await Backend.scanPapers(dir).catch(() => []);
-    if (dir === S.settings.watch_dir) takePapers(items);
+    // 一部でも読めなかったときは、足りない一覧で記録を減らさないよう、何もしない
+    const items = await Backend.scanPapers(dir).catch((e) => { if (tell) toast(`紙の記録は変えていません。${e}`); return null; });
+    if (items && dir === S.settings.watch_dir) takePapers(items);
   } while (papersAgain);
   papersBusy = false;
 }
@@ -2704,6 +2714,12 @@ async function init() {
   if (S.settings.always_on_top) Backend.setAlwaysOnTop(true).catch(() => {});
   // 前回のフォルダの表示許可と監視を始めておく（失敗しても作品画面で再挑戦する）
   if (S.settings.watch_dir) armWatch(S.settings.watch_dir).then(() => setTimeout(() => readPapers().then(countPastWarmups).catch(() => {}), 3000));
+  // パソコンを起動した直後は、Google ドライブがまだつながっていないことがある。つながるまで1分ごとに試す
+  setInterval(() => {
+    const dir = S.settings.watch_dir;
+    if (!Backend.isTauri || !dir || G.armedDir === dir || loadFailed || RelocateView.busy()) return;
+    armWatch(dir).then((err) => { if (!err) readPapers().catch(() => {}); });
+  }, 60000);
   writePhoneNote().catch(() => {});
   Backend.onArtworksChanged(() => {
     if ($('#page-gallery').classList.contains('active')) { loadGallery(); PiecesView.refresh(); }

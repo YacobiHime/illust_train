@@ -69,6 +69,16 @@ pub fn default_canvas_dir() -> Option<PathBuf> {
     Some(PathBuf::from(home).join("Pictures").join("お絵描き練習"))
 }
 
+/// キャンバス・作品を作るフォルダ。自分で決めたフォルダが見つからないときは、作らずに知らせる
+/// （ドライブの G: や H: が入れ替わったときに、別のアカウントに同じ名前のフォルダを作ってしまわないように）
+pub fn canvas_dir(settings: &Settings) -> Result<PathBuf, String> {
+    match non_empty(&settings.canvas_dir).map(PathBuf::from) {
+        Some(d) if d.is_dir() => Ok(d),
+        Some(d) => Err(format!("キャンバスを作るフォルダが見つかりません：{}　Google ドライブや外付けのドライブがつながっているか確かめてください", d.display())),
+        None => default_canvas_dir().ok_or_else(|| "作品を置くフォルダが分かりません".into()),
+    }
+}
+
 /// その日の白紙のキャンバスを用意する。
 /// 同じ日の .sai2（SAI2 で名前を付けて保存した分）があればそれを、.psd があればそれを開く。
 /// 無ければ白紙の PSD を作る。戻り値は (開くファイル, 新しく作ったか)
@@ -170,18 +180,16 @@ pub fn start(settings: &Settings, date: &str, part: Option<&str>) -> StartResult
             }
         },
         None if settings.canvas_auto => {
-            let dir = non_empty(&settings.canvas_dir).map(PathBuf::from).or_else(default_canvas_dir);
-            match dir.map(|d| prepare_blank(&d, &settings.canvas_size, date, part).map(|x| (x, d))) {
-                Some(Ok(((p, created), d))) => {
+            match canvas_dir(settings).and_then(|d| prepare_blank(&d, &settings.canvas_size, date, part).map(|x| (x, d))) {
+                Ok(((p, created), d)) => {
                     r.created = created;
                     r.canvas_dir = Some(d.to_string_lossy().into_owned());
                     Some(p)
                 }
-                Some(Err(e)) => {
+                Err(e) => {
                     r.notes.push(e);
                     None
                 }
-                None => None,
             }
         }
         None => None,

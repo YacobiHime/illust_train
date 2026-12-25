@@ -5,7 +5,7 @@
 const PhoneBackend = (() => {
   const N = window.Native;
   const handlers = {};
-  /** 入れ物からの知らせ：'back'（戻るボタン）・'insets'（画面の端の余白） */
+  /** 入れ物からの知らせ：'back'（戻るボタン）・'scanned'（頼んだ画面が無くなったあとに届いたスキャン）・'insets'（画面の端の余白） */
   const on = (event, cb) => { handlers[event] = cb; };
 
   if (N) {
@@ -36,8 +36,10 @@ const PhoneBackend = (() => {
       /** 記録の文字列（まだ無ければ ''） */
       load: async () => (await call('load_state')).text,
       save: (text) => call('save_state', { text }),
-      /** 書類スキャンを開く → 撮った画像の名前の一覧（やめたら空） */
-      scan: async () => (await call('scan')).files,
+      /** 壊れた記録のファイルを、別の名前にして残す */
+      setAside: () => call('set_aside'),
+      /** 書類スキャンを開く → { files: 撮った画像の名前の一覧（やめたら空）, lost: 入れられなかった枚数, why } */
+      scan: () => call('scan'),
       /** アプリの中にある画像の名前の一覧（スキャン中にアプリが止められたときも、ここに残っている） */
       scans: async () => (await call('scans')).files,
       scanSrc: (file) => `/scans/${encodeURIComponent(file)}`,
@@ -105,6 +107,7 @@ const PhoneBackend = (() => {
     ready: async () => {},
     load: async () => localStorage.getItem(KEY) || '',
     save: async (text) => localStorage.setItem(KEY, text),
+    setAside: async () => { localStorage.setItem(`${KEY}-bad-${Date.now()}`, localStorage.getItem(KEY)); localStorage.removeItem(KEY); },
     scan: appOnly,
     scans: async () => [],
     scanSrc: () => '',

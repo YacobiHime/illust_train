@@ -36,7 +36,7 @@ const Sync = (() => {
   }
 
   /**
-   * 紙で描いた日を記録に入れる（dayRecord … その日の記録を返す。無ければ作る）→ 変わった日 [{ key, n, min, big }]（日付の順。big … 枚数か分が変わった。false なら種類だけ）。
+   * 紙で描いた日を記録に入れる（dayRecord … その日の記録を返す。無ければ作る）→ 変わった日 [{ key, n, min, big }]（日付の順。big … 枚数か分が増えた）。
    * チェックは、はじめて見つけた種類にだけ付ける（自分で外したチェックを、読むたびに付け直さない）。
    * 紙の絵が1枚も無くなった日はそのまま（フォルダを変えた・ドライブが読めないだけかもしれない）
    */
@@ -45,10 +45,12 @@ const Sync = (() => {
     for (const [key, now] of Object.entries(paperDays(items, kindOf, today)).sort()) {
       const rec = dayRecord(key);
       const old = { n: 0, min: 0, kinds: [], ...rec.paper };
-      if (old.n === now.n && old.min === now.min && old.kinds.join() === now.kinds.join()) continue;
+      // 一度見つけた種類は覚えておく（絵が一度消えてまた出てきても、外したチェックを付け直さない）
+      const kinds = [...new Set([...old.kinds, ...now.kinds])].sort();
+      if (old.n === now.n && old.min === now.min && old.kinds.length === kinds.length) continue;
       for (const k of now.kinds) if (CHECK[k] && !old.kinds.includes(k)) rec.checks[CHECK[k]] = true;
-      rec.paper = now;
-      changed.push({ key, n: now.n, min: now.min, big: old.n !== now.n || old.min !== now.min });
+      rec.paper = { ...now, kinds };
+      changed.push({ key, n: now.n, min: now.min, big: now.n > old.n || now.min > old.min });
     }
     return changed;
   }

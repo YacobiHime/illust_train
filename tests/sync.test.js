@@ -170,3 +170,15 @@ test('ファイルの名前が、Rust 側と同じ', () => {
   const rs = fs.readFileSync(path.join(__dirname, '../src-tauri/src/phone_note.rs'), 'utf8');
   assert.ok(rs.includes(`FILE: &str = "${Sync.FILE}"`));
 });
+
+test('紙の絵が一度読めなくなってまた出てきても、外したチェックを付け直さない', () => {
+  const { S, take } = pc();
+  take(SCANS);
+  const before = JSON.stringify(S.days[TODAY].paper);
+  S.days[TODAY].checks.free = false; // 自分で外した（模写の紙）
+  const less = take(SCANS.filter((a) => !a.rel.includes('模写')));
+  assert.ok(!less.some((c) => c.big)); // 減ったときに「記録に入れました」と出さない
+  take(SCANS);
+  assert.strictEqual(S.days[TODAY].checks.free, false);
+  assert.strictEqual(JSON.stringify(S.days[TODAY].paper), before);
+});
