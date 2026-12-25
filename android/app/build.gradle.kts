@@ -5,6 +5,9 @@ plugins {
   id("org.jetbrains.kotlin.android")
 }
 
+// 本番の署名の鍵（PKCS12）の場所。鍵とパスワードはリポジトリに入れない
+val keyFile: String? = System.getenv("KAMI_KEY_FILE")?.takeIf { it.isNotBlank() }
+
 android {
   namespace = "jp.local.oekaki.kami"
   compileSdk = 36
@@ -20,10 +23,19 @@ android {
       isMinifyEnabled = true
       isShrinkResources = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
-      // 公開用の署名の鍵ができるまでは、試し用（別のアプリとして入る。公開版を入れるときに消せばよい）
-      applicationIdSuffix = ".test"
-      versionNameSuffix = "-test"
-      signingConfig = signingConfigs.getByName("debug")
+      if (keyFile != null) {
+        signingConfig = signingConfigs.create("kami") {
+          storeFile = file(keyFile)
+          storePassword = System.getenv("KAMI_KEY_PASSWORD")
+          keyAlias = "kami"
+          keyPassword = storePassword
+        }
+      } else {
+        // 鍵が無いときは試し用（別のアプリとして入る）
+        applicationIdSuffix = ".test"
+        versionNameSuffix = "-test"
+        signingConfig = signingConfigs.getByName("debug")
+      }
     }
   }
   compileOptions {

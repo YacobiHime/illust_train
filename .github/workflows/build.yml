@@ -1,0 +1,68 @@
+# PC 版のインストーラーとスマホ版の APK を作る。できたものは Actions の実行結果の「Artifacts」から取る
+name: ビルド
+on:
+  push:
+    branches: [main, claude/android-design]
+    paths-ignore: ['**.md', 'docs/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pc:
+    name: PC 版
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 22, cache: npm }
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            src-tauri/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+      - run: npm ci
+      - run: npm test
+      - run: cargo test --locked
+        working-directory: src-tauri
+      - run: npm run build
+      - uses: actions/upload-artifact@v7
+        with:
+          path: src-tauri/target/release/bundle/nsis/*-setup.exe
+          archive: false
+          if-no-files-found: error
+
+  phone:
+    name: スマホ版
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with: { distribution: temurin, java-version: 17, cache: gradle }
+      # 鍵は GitHub の Secrets に入れる。無ければ、別のアプリとして入る試し用になる
+      - name: APK を作る
+        working-directory: android
+        env:
+          KEY: ${{ secrets.KAMI_KEY }}
+          KAMI_KEY_PASSWORD: ${{ secrets.KAMI_KEY_PASSWORD }}
+        run: |
+          name=kami-de-renshu-test
+          if [ -n "$KEY" ]; then
+            export KAMI_KEY_FILE="$RUNNER_TEMP/kami.p12"
+            printf %s "$KEY" | tr -d '[:space:]' | base64 -d > "$KAMI_KEY_FILE"
+            name=kami-de-renshu
+          fi
+          ./gradlew --no-daemon testDebugUnitTest lintRelease assembleRelease
+          mv app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/$name.apk"
+          rm -f "$RUNNER_TEMP/kami.p12"
+      - uses: actions/upload-artifact@v7
+        with:
+          path: ${{ runner.temp }}/*.apk
+          archive: false
+          if-no-files-found: error

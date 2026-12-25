@@ -10,6 +10,10 @@ android/.kotlin/
 android/build/
 android/app/build/
 android/local.properties
+# 署名の鍵（リポジトリに入れない）
+*.p12
+*.jks
+*.keystore
 # そのほか
 *.log
 .DS_Store
