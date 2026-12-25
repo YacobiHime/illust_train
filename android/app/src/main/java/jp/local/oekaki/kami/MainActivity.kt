@@ -94,7 +94,7 @@ class MainActivity : ComponentActivity() {
     openReply = null
     opened = uri
     if (uri == null) done(JSONObject().put("text", ""))
-    else background(done) { JSONObject().put("text", readText(uri, TEXT_MAX)) }
+    else background(done) { JSONObject().put("text", readText(uri, TEXT_MAX).ifEmpty { throw Exception("このファイルは空です") }) }
   }
   /** PC 版の進み具合のファイルの場所 */
   private val pcFile by lazy { File(noBackupFilesDir, "pc") }
