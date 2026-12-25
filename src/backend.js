@@ -101,7 +101,7 @@ const Backend = (() => {
       notifyReference: (event, payload) => T.event.emitTo('reference', event, payload),
       /** 1つの画像ファイルを表示できるようにする（記憶で描く原画の小さな絵） */
       allowFile: (path) => T.core.invoke('allow_asset_file', { path }),
-      /** 画像ファイルの中身（ArrayBuffer）。線・楕円のチェックで画素を数えるため */
+      /** 画像ファイルの中身（ArrayBuffer）。線の上達・形の数で画素を数えるため */
       readImage: (path) => T.core.invoke('read_image', { path }),
 
       // ---- 続けるための仕組み ----

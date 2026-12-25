@@ -140,7 +140,7 @@ test('1週間のまとめ', () => {
   const s = H.weekSummary(days, '2026-12-14', {
     items, kindOf: (i) => i.k,
     mistakes: [{ date: '2026-12-15', kind: 'copy' }, { date: '2026-12-16', kind: 'memory' }, { date: '2026-12-01', kind: 'copy' }],
-    inkChecks: { x: { date: '2026-12-16' }, y: { date: '2026-11-01' } },
+    inkChecks: { x: { date: '2026-12-16', items: [{}] }, y: { date: '2026-11-01', items: [{}] }, z: { date: '2026-12-16', items: [] } },
   });
   assert.deepStrictEqual(s.keys, ['2026-12-14', '2026-12-15', '2026-12-16', '2026-12-17', '2026-12-18', '2026-12-19', '2026-12-20']);
   assert.deepStrictEqual(s.perDay.map((p) => p.min), [30, 0, 10, 0, 0, 0, 0]);

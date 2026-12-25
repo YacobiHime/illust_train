@@ -764,7 +764,11 @@ function autoSave(next, onSaved) {
 function countAfterSave(p) {
   if (p && p.kind === 'warmup') {
     const d = T.dayKey || todayKey;
-    return () => countWarmup(d);
+    // 数えたあとに、線のうまさも測る（線の上達の画面・記録に出る）
+    return async () => {
+      await countWarmup(d);
+      if (Backend.isTauri && S.settings.watch_dir) await Check.measureNew(await Backend.scan(S.settings.watch_dir));
+    };
   }
   if (!p || p.kind !== 'drawabox' || !p.exId) return null;
   const ex = EX[p.exId];
@@ -840,7 +844,7 @@ async function countDrill(id, day, manual = false) {
       const { img, k } = await loadPixelsScaled(item.path, Check.MAX_SIDE);
       await new Promise((r) => setTimeout(r, 30)); // 測る前に画面を動かしておく
       const key = item.source || item.path;
-      const r = Check.autoRecord({ path: key, name: Study.fileName(key), date: day, ex: id }, img, k);
+      const r = Check.autoRecord({ path: key, name: Study.fileName(key), date: day, ex: id, want: (Check.practiceOf(item) || {}).want }, img, k);
       msgs.push(Check.autoText(r));
       if ($('#page-history').classList.contains('active')) renderHistory();
     }
@@ -897,6 +901,12 @@ async function countPastWarmups() {
   }
   const seen = [...sum.values()].filter((g) => g.n > 0);
   if (seen.length) toast(`まだ数えていなかったウォームアップの絵を数えました：${seen.map(warmText).join('・')}`);
+}
+
+/** まだ測っていない練習の絵（この60日）の線のうまさを、起動のあとに測る。描き始めていたら、次の機会にする */
+async function measurePast() {
+  if (!Backend.isTauri || !S.settings.watch_dir || loadFailed || T.running) return;
+  await Check.measureNew(await Backend.scan(S.settings.watch_dir));
 }
 
 /** SAI2 を開いたあと：見つけた場所・作ったキャンバスのフォルダを覚えて、知らせる */
@@ -997,7 +1007,7 @@ function renderNow() {
     btns.unshift(learned(ex.id)
       ? `<button class="small" data-action="learn-open" data-id="${esc(ex.id)}">要点を見直す</button>`
       : `<button class="small primary" data-action="learn-open" data-id="${esc(ex.id)}">まず要点を学ぶ（読む＋クイズ）</button>`);
-    if (Check.LINE_EXERCISES.includes(ex.id)) btns.push('<button class="small" data-action="ck-open-today" title="書き出した画像で、楕円・直線のずれを測る">書き出した絵をチェック</button>');
+    if (Check.LINE_EXERCISES.includes(ex.id)) btns.push('<button class="small" data-action="ck-open-today" title="練習の線が、前よりきれいになっているかを見る">線の上達を見る</button>');
     const counts = !!(ex.goal && ex.goal.count), measures = Check.LINE_EXERCISES.includes(ex.id);
     if ((counts || measures) && Backend.isTauri) {
       const what = counts && measures ? '数えて、線のうまさを測ります' : counts ? '描いた形の数を数えます' : '線のうまさを測ります';
@@ -1714,6 +1724,8 @@ function openArt(rel) {
   $('#modal-info').innerHTML = `${esc(jpDate(item.date))}${item.date_from_name ? '' : '（更新日時より）'}${paper ? `<br>紙 ${paper.n}枚目${paper.min ? `（この日は紙で ${paper.min}分）` : ''}` : ''}<br>${esc(item.rel)}`;
   $('#modal-kind').value = meta.kind || kindOf(item);
   $('#modal-note').value = meta.note || '';
+  // 線の練習の絵だけ、線の上達の画面で開ける
+  $('#modal [data-action="ck-open-art"]').hidden = !Check.practiceOf(item);
   $('#modal-fixed').innerHTML = FixedView.modalOptions(meta.fixed || '');
   $('#modal-fixed').value = meta.fixed || '';
   $('#modal').hidden = false;
@@ -1726,6 +1738,7 @@ function updateArtMeta() {
   const fixed = $('#modal-fixed').value;
   if (!kind && !note && !fixed) delete S.artworks[item.rel];
   else S.artworks[item.rel] = { kind, note, fixed };
+  $('#modal [data-action="ck-open-art"]').hidden = !Check.practiceOf(item);
   save();
 }
 function closeModal() {
@@ -1813,7 +1826,7 @@ function renderWeek() {
     ...Object.entries(s.art).filter(([, n]) => n).map(([k, n]) => [`${KIND_NAMES[k]}の絵`, `${n}枚`]),
     ['模写（ずれを記録）', s.copies ? `${s.copies}回` : ''],
     ['記憶で描く', s.memories ? `${s.memories}回` : ''],
-    ['線・楕円のチェック', s.inkChecks ? `${s.inkChecks}枚` : ''],
+    ['線のうまさを測った絵', s.inkChecks ? `${s.inkChecks}枚` : ''],
     ['ジェスチャー', s.gestures ? `${s.gestures}枚` : ''],
     ['頭の角度ドリル', s.heads ? `${s.heads}こ` : ''],
     ['人体ドリル', s.figures ? `${s.figures}ポーズ` : ''],
@@ -1851,14 +1864,7 @@ function renderCalendar() {
   const grid = Calendar.monthGrid(CAL.y, CAL.m).map((wk) => wk.map((k) => Calendar.cellHtml(S, k, { todayKey, sel: CAL.sel, ctx })).join('')).join('');
   const names = {};
   for (const id of Object.keys(EX)) names[id] = { name: EX[id].name, unit: (EX[id].goal && EX[id].goal.unit) || '' };
-  const p = (v) => (v < 1 ? v.toFixed(2) : v.toFixed(1)) + '%';
-  const inkText = (c) => {
-    const st = Check.stats(c.items);
-    const parts = [];
-    if (st.line.n) parts.push(`直線${st.line.n}本 ぶれ ${p(st.line.wob)}`);
-    if (st.ellipse.n) parts.push(`楕円${st.ellipse.n}個 形のずれ ${p(st.ellipse.err)}`);
-    return `${c.name}：${parts.join('・')}${c.ex ? '（自動）' : ''}`;
-  };
+  const inkText = (c) => `${c.name}：${Check.sumText(Skill.summary(c.items))}`;
   const kindNames = { drill: '課題の絵', free: '自由描き', warmup: 'ウォームアップ', copy: '模写', piece: '作品づくり', other: 'そのほか' };
   const inMonth = CAL.sel.slice(0, 7) === `${CAL.y}-${String(CAL.m).padStart(2, '0')}`;
   $('#calendar').innerHTML = `
@@ -2713,7 +2719,7 @@ async function init() {
   renderToday();
   if (S.settings.always_on_top) Backend.setAlwaysOnTop(true).catch(() => {});
   // 前回のフォルダの表示許可と監視を始めておく（失敗しても作品画面で再挑戦する）
-  if (S.settings.watch_dir) armWatch(S.settings.watch_dir).then(() => setTimeout(() => readPapers().then(countPastWarmups).catch(() => {}), 3000));
+  if (S.settings.watch_dir) armWatch(S.settings.watch_dir).then(() => setTimeout(() => readPapers().catch(() => {}).then(countPastWarmups).catch(() => {}).then(measurePast).catch(() => {}), 3000));
   // パソコンを起動した直後は、Google ドライブがまだつながっていないことがある。つながるまで1分ごとに試す
   setInterval(() => {
     const dir = S.settings.watch_dir;

@@ -145,7 +145,7 @@ const Habit = (() => {
 
   /**
    * 1週間のまとめ（記録の画面の「今週」）。monday … その週の月曜。
-   * extra … { items（作品の一覧）, kindOf（作品の種類）, mistakes（模写・記憶で描いた記録）, inkChecks（線・楕円のチェック） }
+   * extra … { items（作品の一覧）, kindOf（作品の種類）, mistakes（模写・記憶で描いた記録）, inkChecks（線のうまさを測った絵） }
    */
   function weekSummary(days, monday, extra = {}) {
     const keys = weekKeys(monday);
@@ -175,7 +175,7 @@ const Habit = (() => {
       art, artTotal,
       copies: ms.filter((m) => m.kind === 'copy').length,
       memories: ms.filter((m) => m.kind === 'memory').length,
-      inkChecks: Object.values(extra.inkChecks || {}).filter((c) => c && inWeek(c.date)).length,
+      inkChecks: Object.values(extra.inkChecks || {}).filter((c) => c && c.items && c.items.length && inWeek(c.date)).length,
       gestures: sum(keys, (k) => Number((days[k] || {}).gestures) || 0),
       heads: sum(keys, (k) => Number((days[k] || {}).heads) || 0),
       figures: sum(keys, (k) => Number((days[k] || {}).figures) || 0),

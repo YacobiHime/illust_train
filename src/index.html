@@ -15,7 +15,7 @@
       <button class="tab" data-tab="lessons">レッスン</button>
       <button class="tab" data-tab="model3d">3Dモデル</button>
       <button class="tab" data-tab="gallery">作品</button>
-      <button class="tab" data-tab="check">チェック</button>
+      <button class="tab" data-tab="check">線の上達</button>
       <button class="tab" data-tab="history">記録</button>
       <button class="tab" data-tab="settings">設定</button>
       <div class="spacer"></div>
@@ -229,35 +229,31 @@
         <div id="gallery"></div>
       </section>
 
-      <!-- 線・楕円のチェック -->
+      <!-- 線の上達 -->
       <section class="page" id="page-check">
         <header class="page-head">
-          <h1>線・楕円のチェック</h1>
-          <span class="muted">課題の絵の楕円と直線のずれを数字にします（線・楕円の課題は、保存したあと自動で測ります）</span>
+          <h1>線の上達</h1>
+          <span class="muted">練習で引いた線が、前よりきれいになっているかを見る画面です</span>
         </header>
+        <p class="note ck-lead">ウォームアップと線の課題を保存すると、自動で測ります。ここで何かをする必要はありません。自由描き・模写・作品は測りません。</p>
+        <div class="card" id="ck-latest"></div>
+        <div class="card">
+          <h2>これまでの変化</h2>
+          <div data-ck-trend></div>
+        </div>
         <div class="card ck-card">
+          <h2>練習の絵で確かめる</h2>
+          <p class="note">点線は、あなたの線にいちばん近い、まっすぐな線（楕円なら、いちばん近い楕円）です。離れているところが、ずれたところ。色は<span class="lv-good">緑＝きれい</span>・<span class="lv-ok">青＝まずまず</span>・<span class="lv-off">橙＝ずれが大きい</span>。</p>
+          <div id="ck-recent" class="ck-recent"></div>
           <div class="ck-bar">
-            <button class="small primary" data-action="ck-open-file">画像を開く</button>
-            <button class="small" data-action="ck-open-latest">いちばん新しい作品</button>
-            <span class="ck-sep"></span>
-            <label class="ck-kind-label">囲んだ線を
-              <select id="ck-kind">
-                <option value="auto">自動で見分ける</option>
-                <option value="ellipse">楕円として測る</option>
-                <option value="line">直線として測る</option>
-              </select>
-            </label>
-            <button class="small" data-action="ck-auto" title="ほかの線と離れている楕円・直線を、まとめて測る">全部を自動で探す</button>
-            <button class="small ghost" data-action="ck-clear">この絵の結果を消す</button>
-            <span class="ck-sep"></span>
-            <label class="ck-kind-label" title="課題の進み具合を数えたものを、絵に重ねて見る">数えたものを
+            <label class="ck-kind-label">絵に重ねるもの
               <select id="ck-show">
-                <option value="">重ねない</option>
-                <option value="lines">引いた線</option>
-                <option value="sets">重ね線の組</option>
-                <option value="planes">平面</option>
-                <option value="boxes">箱</option>
-                <option value="blobs">離れた形</option>
+                <option value="">線のでき</option>
+                <option value="lines">数えた線</option>
+                <option value="sets">数えた重ね線の組</option>
+                <option value="planes">数えた平面</option>
+                <option value="boxes">数えた箱</option>
+                <option value="blobs">数えた離れた形</option>
               </select>
             </label>
             <span class="ck-sep"></span>
@@ -267,14 +263,13 @@
               <button class="small ghost" data-action="ck-zoom" data-z="in" title="拡大（Ctrl＋ホイール）">＋</button>
             </span>
           </div>
-          <div id="ck-recent" class="ck-recent"></div>
           <div class="ck-main">
-            <div id="ck-view" class="ck-view">
+            <div id="ck-view" class="ck-view empty">
               <div id="ck-stage" class="ck-stage" hidden>
                 <canvas id="ck-canvas"></canvas>
                 <svg id="ck-svg" class="ck-svg" xmlns="http://www.w3.org/2000/svg"></svg>
               </div>
-              <p id="ck-empty" class="ck-empty">「画像を開く」か「いちばん新しい作品」で、書き出した楕円や直線の課題の画像を開いてください。</p>
+              <p id="ck-empty" class="ck-empty">練習の絵がここに出ます。ウォームアップか線の課題を描いて、SAI2 で保存してください。</p>
             </div>
             <aside class="ck-side">
               <div id="ck-info" class="ck-info"></div>
@@ -284,25 +279,33 @@
             </aside>
           </div>
           <details class="ck-help">
-            <summary>使い方と数字の見方</summary>
+            <summary>手で囲んで測る・ほかの画像を測る</summary>
+            <p>絵の上で、線や楕円を1つずつドラッグで囲むと測れます。表や平面の中の楕円は枠とつながっていて自動では測れないので、枠をなるべく入れずに囲んでください。同じところを囲み直すと置き換わります。</p>
+            <div class="ck-bar">
+              <label class="ck-kind-label">囲んだ線を
+                <select id="ck-kind">
+                  <option value="auto">自動で見分ける</option>
+                  <option value="ellipse">楕円として測る</option>
+                  <option value="line">直線として測る</option>
+                </select>
+              </label>
+              <button class="small" data-action="ck-auto" title="この絵を自動で測り直す。手で囲んだ結果は残る">この絵を測り直す</button>
+              <button class="small ghost" data-action="ck-clear">この絵の結果を消す</button>
+              <button class="small" data-action="ck-open-file" title="紙に描いた練習の写真など">ほかの画像を開く</button>
+            </div>
+          </details>
+          <details class="ck-help">
+            <summary>数字の意味</summary>
             <ul>
-              <li>楕円や直線を1つずつドラッグで囲むと測ります。同じところを囲み直すと置き換わります。結果をクリックして Delete キーで消せます。</li>
-              <li>ほかの線と離れている楕円・直線は「全部を自動で探す」でまとめて測れます。表や平面の中の楕円は枠とつながっているので、1つずつ、枠の線をなるべく入れずに囲んでください。</li>
-              <li>青い点線が、描いた線にいちばん合う楕円・直線です。赤い点は、そこから大きく離れているところ（楕円は半径の3%以上、直線は長さの1.5%以上）。</li>
-              <li><b>楕円</b>：「形のずれ」は理想の楕円からのずれ（半径に対する%）。「重ねの幅」は2〜3周なぞった線の束の幅（ペンの太さも入る）。</li>
-              <li><b>直線</b>：「ぶれ」は線のがたつき、「曲がり」は弓なりの量、「重ねの幅」は重ね線の束の幅。どれも線の長さに対する%。</li>
-              <li>どれも小さいほどよい値です。ペンの太さや描く大きさで変わるので、同じ条件で描いたもの同士で比べてください。</li>
-              <li>Drawabox は、まず迷わず一気に引くことを優先し、正確さは練習を続けるうちに付いてくる、という考え方です。直線は「曲がり」より先に「ぶれ」が減っているかを見てください。</li>
+              <li>どれも<b>小さいほどよい</b>値で、線の長さ（楕円は半径）に対する割合です。1%は、10cmの線で1mm。</li>
+              <li><b>まっすぐさ（曲がり）</b>：線の真ん中が、弓なりにどれだけふくらんだか。</li>
+              <li><b>なめらかさ（ぶれ）</b>：線の細かいふるえ。</li>
+              <li><b>重ね線のまとまり（束の幅）</b>：何度もなぞった線の束が、どれだけ広がったか（ペンの太さも入ります）。</li>
+              <li><b>楕円の形（ずれ）</b>：理想の楕円からどれだけ離れているか。<b>楕円の重なり</b>は、2〜3周なぞった線の幅。</li>
+              <li>「きれい・まずまず」の境目は、このアプリでの目安です。ペンの太さや線の長さで変わるので、点数より、同じ練習をしたときの変化を見てください。</li>
+              <li>先に減ってほしいのは「ぶれ」です。迷わず一気に引けるようになると、まず線がなめらかになり、まっすぐさは後から付いてきます。</li>
             </ul>
           </details>
-        </div>
-        <div class="card">
-          <h2>うまさの変化</h2>
-          <div data-ck-trend></div>
-        </div>
-        <div class="card">
-          <h2>これまでにチェックした絵</h2>
-          <div id="ck-history"></div>
         </div>
         <input type="file" id="ck-file" accept="image/*" hidden>
       </section>
@@ -362,7 +365,7 @@
           <div id="figure-stats"></div>
         </div>
         <div class="card">
-          <h2>線・楕円のうまさの変化</h2>
+          <h2>線の上達</h2>
           <div data-ck-trend></div>
         </div>
         <div class="card">
@@ -509,7 +512,7 @@
           <button class="small" data-action="set-compare" data-slot="0">比べる（左）</button>
           <button class="small" data-action="set-compare" data-slot="1">比べる（右）</button>
           <button class="small" data-action="ref-open-art" title="お手本窓に出して、SAI2の上に重ねて見比べる">お手本窓に出す</button>
-          <button class="small" data-action="ck-open-art" title="楕円・直線のずれを測る">線・楕円をチェック</button>
+          <button class="small" data-action="ck-open-art" title="練習の線が、どれだけまっすぐ引けたかを見る">線の上達で見る</button>
           <button class="primary small" data-action="close-modal">閉じる</button>
         </div>
       </div>
@@ -543,6 +546,7 @@
   <script src="backend.js"></script>
   <script src="inkcheck.js"></script>
   <script src="strokes.js"></script>
+  <script src="skill.js"></script>
   <script src="check.js"></script>
   <script src="fixedview.js"></script>
   <script src="piecesview.js"></script>
