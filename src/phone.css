@@ -204,3 +204,17 @@ svg text { letter-spacing: -.05em; }
 .stack { display: grid; gap: 10px; }
 .stack > * { margin: 0; }
 .stack > .link { justify-self: start; }
+
+/* ドライブとつなぐ手順 */
+.walked { height: 7px; border-radius: 9px; background: #e0dace; overflow: hidden; }
+.walked i { display: block; height: 100%; border-radius: 9px; background: var(--accent); }
+.todo li + li { margin-top: 13px; }
+.todo li::marker { font-weight: bold; color: var(--accent); }
+.give { display: flex; align-items: center; gap: 8px; margin-top: 6px; }
+.give .file { flex: 1; min-width: 0; font-size: 15px; user-select: text; -webkit-user-select: text; }
+.todo .open { display: block; margin-top: 6px; border-color: var(--accent); color: var(--accent); font-weight: bold; }
+.card.good { background: #e3f1e8; border-color: #bfdcc9; }
+details.card > dl { margin: 0; padding: 0 14px 14px; }
+dt { font-weight: bold; }
+dd { margin: 2px 0 0; }
+dd + dt { margin-top: 10px; }

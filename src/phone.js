@@ -1,5 +1,5 @@
 'use strict';
-// スマホ版（紙で練習）の画面。計算は plan.js・session.js・paper.js・drive.js・sync.js・backup.js、入れ物とのやり取りは phone-backend.js。
+// スマホ版（紙で練習）の画面。計算は plan.js・session.js・paper.js・drive.js・connect.js・sync.js・backup.js、入れ物とのやり取りは phone-backend.js。
 // 画面：今日・レッスン・紙（スキャンして残す）・作品（ドライブの絵）・練習中・模写の絵を足す・ドライブとつなぐ・記録の控えと PC 版。押したときの動きは data-action で決める。
 
 const $ = (q) => document.querySelector(q);
@@ -11,8 +11,9 @@ const MIN = 60000;
 let S = {
   task: 'l0-read', task_set: false, days: {}, ex_progress: {}, scans: [], session: null,
   // sending … Drive アプリに渡して、保存できたかをまだ聞いていない紙
+  // connect … ドライブとつなぐ手順の途中（connect.js）
   // pc … 最後に読んだ PC 版の進み具合（sync.js）、backup … 最後に取った記録の控え（backup.js）
-  sending: [], drive: { roots: [], off: [] }, mine: {}, studies: {}, pc: null, backup: null, settings: { plan_min: Plan.DEFAULT_MIN, sound: true },
+  sending: [], drive: { roots: [], off: [] }, mine: {}, studies: {}, pc: null, backup: null, connect: null, settings: { plan_min: Plan.DEFAULT_MIN, sound: true },
 };
 let todayKey = Habit.dateKey(new Date());
 let view = 'today';
@@ -643,7 +644,7 @@ function viewMine() {
     ${items.length ? `<div class="card"><h3>足した絵（${items.length}枚）</h3><p class="muted">押すと大きく見られ、いらない絵は外せます</p>
       <div class="tiles">${items.slice(0, mineLimit).map((x) => `<button data-action="mine-open" data-id="${esc(x.path)}" aria-label="${esc(x.name)}"><img loading="lazy" src="${esc(PhoneBackend.mineSrc(x.path, true))}" alt="">${Study.copied(S.studies, x.path) ? '<span>模写した</span>' : ''}</button>`).join('')}</div>
       ${items.length > mineLimit ? `<button class="link" data-action="mine-more">もっと見る（あと${items.length - mineLimit}枚）</button>` : ''}</div>` : ''}
-    <button class="link" style="width:100%" data-action="drive">${has ? 'Google ドライブの、読むフォルダを変える' : 'フォルダごと自動で読む（鍵の用意が要る）'}</button>`;
+    <button class="link" style="width:100%" data-action="drive">${has ? 'Google ドライブの、読むフォルダを変える' : 'フォルダごと自動で読む（最初に1回、用意が要る）'}</button>`;
 }
 async function addMine() {
   if (adding) return;
@@ -723,9 +724,10 @@ async function loadDrive() {
   D.email = s.email;
   D.kept = new Set(s.kept);
   Drive.syncMine(S, s.mine, Date.now());
-  if (view === 'today') refresh();
+  if (view === 'today' || view === 'drive') refresh();
   if (s.picked.length) takeMine(s.picked); // 選んでいる間にアプリが止められていた
   if (!D.email) return;
+  if (view === 'drive' && !D.shared) readShared();
   await Promise.all(S.drive.roots.map(async (r) => take(r.id, await PhoneBackend.driveList(r.id, false))));
   if (view === 'today' || view === 'works') refresh();
   await readOld();
@@ -794,23 +796,9 @@ async function fill(force = false) {
   redrawDrive();
 }
 
-const HOW_DRIVE = [
-  '描いた絵を残すアカウントとは別の Google アカウントで、Google Cloud（console.cloud.google.com）を開き、プロジェクトを作る',
-  '「API とサービス」→「ライブラリ」で「Google Drive API」を有効にする',
-  '「IAM と管理」→「サービス アカウント」で1つ作る（役割は付けない）',
-  'そのサービス アカウントの「キー」→「鍵を追加」→「新しい鍵を作成」→ JSON。できたファイルをこのスマホに置く',
-];
 const useName = { works: '作品', copy: '模写' };
-function viewDrive() {
-  const head = '<header><button class="small" data-action="drive-close">← 戻る</button></header><h1>Google ドライブとつなぐ</h1>';
-  const err = D.error ? `<div class="card note"><p>${esc(D.error)}</p></div>` : '';
-  if (!D.email) {
-    return `${head}${err}
-      <p>共有したフォルダだけを読みます。書き込みはしません。用意は1回だけで、PC のほうが楽です。</p>
-      <div class="card"><h3>用意すること</h3><ol>${HOW_DRIVE.map((t) => `<li>${esc(t)}</li>`).join('')}</ol></div>
-      <button class="primary big" data-action="drive-key" ${D.reading ? 'disabled' : ''}>${D.reading ? '確かめています…' : '鍵のファイル（JSON）を選ぶ'}</button>
-      <p class="muted">鍵はこのスマホの中に暗号化して置きます。つないだあとは、ダウンロードに残った元のファイルを消してください。</p>`;
-  }
+/** 共有されたフォルダと、その使い道 */
+function folderList() {
   const used = Object.fromEntries(S.drive.roots.map((r) => [r.id, r]));
   const list = [...(D.shared || []), ...S.drive.roots.filter((r) => !(D.shared || []).some((f) => f.id === r.id))];
   const row = (f) => {
@@ -821,16 +809,71 @@ function viewDrive() {
       <div class="chips">${['works', 'copy', ''].map((u) => `<button data-action="use" data-use="${u}" class="${u === (r ? r.use : '') ? 'on' : ''}">${useName[u] || '使わない'}</button>`).join('')}</div>
       ${gs.length ? `<details><summary>くじに入れるフォルダ（${gs.filter((g) => g.on).length}/${gs.length}）</summary>${gs.map((g) => `<label class="toggle"><input type="checkbox" data-change="group" data-key="${esc(g.key)}" ${g.on ? 'checked' : ''}>${esc(g.name)} <span class="muted">${g.count}枚</span></label>`).join('')}</details>` : ''}</div>`;
   };
+  return `<div class="row"><h2 style="margin:0">共有されたフォルダ</h2><button class="small" data-action="shared" ${D.reading ? 'disabled' : ''}>${D.reading ? '読んでいます…' : '読み込み直す'}</button></div>
+    ${list.length ? list.map(row).join('') : `<p class="muted">${D.shared ? 'まだありません。共有してから「読み込み直す」を押してください（出るまで少しかかることがあります）' : D.reading ? '読んでいます…' : 'まだ読んでいません'}</p>`}`;
+}
+/** 起きたことの知らせ。Google Cloud の手順が抜けていたら、そこへ戻れるようにする */
+const driveError = () => (D.error ? `<div class="card note"><p>${esc(D.error)}</p>${/有効になっていません/.test(D.error) ? '<button class="small" data-action="connect-to" data-step="api">有効にする手順を見る</button><p class="muted" style="margin-top:8px">有効にしたばかりなら、数分待ってからやり直してください</p>' : ''}</div>` : '');
+function viewDrive() {
+  if (S.connect) return viewConnect();
+  const head = '<header><button class="small" data-action="drive-close">← 戻る</button></header><h1>Google ドライブとつなぐ</h1>';
+  if (!D.email) {
+    return `${head}
+      <div class="card"><h3>つなぐとできること</h3><ul><li>「作品」で、ドライブにある自分の絵を見る</li><li>模写の絵を、フォルダからまるごと自動で引く</li></ul>
+        <p class="muted" style="margin-top:8px">つながなくても、練習・スキャン・Drive への保存はできます。模写の絵も「絵を選ぶ」で足せます。</p></div>
+      <div class="card"><h3>進め方</h3><p>することを1つずつ出します。入れる名前も決めてあるので、コピーして貼るだけです。お金はかかりません。途中でやめても、続きから始められます。</p></div>
+      <button class="primary big" data-action="connect" data-pc="">このスマホだけで進める</button>
+      <p class="muted center">鍵のファイルを移さなくて済みます</p>
+      <button class="big" data-action="connect" data-pc="1">PC も使って進める</button>
+      <p class="muted center">大きな画面で操作できます。鍵のファイルを、USB ケーブルでスマホに移します</p>`;
+  }
   const copy = Drive.roots(S, 'copy').length;
-  return `${head}${err}
-    <div class="card"><h3>フォルダを共有する</h3><p>PC かスマホの Drive で、読ませたいフォルダを、このアドレスに「閲覧者」で共有します。持ち主のアカウントが違うフォルダも、それぞれから共有できます。</p>
-      <p class="file">${esc(D.email)}</p><button class="small" data-action="email-copy" style="margin-top:8px">アドレスをコピー</button></div>
-    <div class="row"><h2 style="margin:0">共有されたフォルダ</h2><button class="small" data-action="shared" ${D.reading ? 'disabled' : ''}>${D.reading ? '読んでいます…' : '読み込み直す'}</button></div>
-    ${list.length ? list.map(row).join('') : `<p class="muted">${D.shared ? 'まだありません。共有してから「読み込み直す」を押してください（出るまで少しかかることがあります）' : '読んでいます…'}</p>`}
+  return `${head}${driveError()}
+    ${folderList()}
     ${copy ? `<div class="card"><h3>電波が無いとき用の模写の絵</h3><p>${D.fill ? `スマホに置いています… ${D.fill.n}/${D.fill.all}枚` : `スマホに${D.kept.size}枚 置いてあります（${Drive.KEEP}枚まで）`}</p>
       <p class="muted">Wi-Fi のときに、まだ模写していない絵から少しずつ置きます。ギャラリーには出ません</p>
       ${D.fill ? '' : '<button class="link" data-action="fill">モバイル通信でも今すぐ置く</button>'}</div>` : ''}
+    <div class="card"><h3>フォルダを足す</h3><p>読ませたいフォルダを、このアドレスに「閲覧者」で共有します。</p>
+      <p class="file">${esc(D.email)}</p><div class="two" style="margin-top:8px"><button class="small" data-action="email-copy">アドレスをコピー</button><button class="small" data-action="connect-to" data-step="copy">手順を見る</button></div></div>
     <button class="link danger" style="width:100%" data-action="forget">つなぐのをやめる</button>`;
+}
+
+// ---------- ドライブとつなぐ手順（1つずつ） ----------
+const strong = (t) => esc(t).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>');
+function viewConnect() {
+  const { list, i, step } = Connect.at(S.connect, !!D.email);
+  const { pc } = S.connect;
+  const line = (d) => {
+    if (typeof d === 'string') return `<li>${strong(d)}</li>`;
+    const text = d.copy === 'email' ? D.email : d.copy;
+    const url = d.open && d.open.replace('https://', '');
+    return `<li>${strong(d.text)}
+      ${text ? `<span class="give"><b class="file">${esc(text)}</b>${pc && d.copy !== 'email' ? '' : `<button class="small" data-action="give" data-text="${esc(text)}">コピー</button>`}</span>` : ''}
+      ${d.open ? (pc ? `<span class="give"><b class="file">${esc(url)}</b></span><span class="muted">PC のブラウザの、上のアドレス欄に入れます</span>` : `<button class="small open" data-action="url" data-url="${esc(d.open)}">ページを開く</button>`) : ''}</li>`;
+  };
+  const names = (D.shared || []).map((f) => f.name);
+  const key = step.id === 'key';
+  const last = i === list.length - 1;
+  return `<header><button class="small" data-action="drive-close">← 閉じる</button><span class="pill">手順 ${i + 1} / ${list.length}</span></header>
+    <div class="walked" role="img" aria-label="${list.length}のうち${i + 1}番目"><i style="width:${((i + 1) / list.length) * 100}%"></i></div>
+    <h1>${esc(step.title)}</h1>${driveError()}
+    <div class="card"><ol class="todo">${step.do.map(line).join('')}</ol></div>
+    ${key ? (D.email ? `<div class="card good"><p><b>つながりました</b></p><p class="muted">${esc(D.email)}</p></div>` : '') + `<button class="${D.email ? 'link' : 'primary big'}" style="width:100%" data-action="drive-key" ${D.reading ? 'disabled' : ''}>${D.reading ? '確かめています…' : D.email ? '鍵のファイルを選び直す' : '鍵のファイルを選ぶ'}</button>` : ''}
+    ${step.drive ? `<button class="big" data-action="drive-app">Drive アプリを開く</button>
+      <button class="big" data-action="shared" ${D.reading ? 'disabled' : ''}>${D.reading ? '確かめています…' : '共有できたか確かめる'}</button>
+      ${D.shared && !D.reading && !D.error ? `<div class="card ${names.length ? 'good' : 'note'}"><p>${names.length ? `<b>共有されています：</b>${names.map(esc).join('、')}` : 'まだ共有されたフォルダがありません。共有したばかりなら、1分ほど待ってから確かめてください'}</p></div>` : ''}` : ''}
+    ${step.folders ? folderList() : ''}
+    <p class="said"><b>できたしるし：</b>${esc(step.done)}</p>
+    <details class="card"><summary>うまくいかないとき</summary><dl>${step.help.map(([q, a]) => `<dt>${esc(q)}</dt><dd>${esc(a)}</dd>`).join('')}</dl></details>
+    <div class="two">${i ? '<button data-action="connect-move" data-n="-1">前へ</button>' : '<button data-action="connect-stop">進め方を選び直す</button>'}
+      <button class="${key && !D.email ? '' : 'primary'}" data-action="connect-move" data-n="1" ${key && !D.email ? 'disabled' : ''}>${last ? '終わる' : 'できた。次へ'}</button></div>
+    ${i ? '' : '<p class="muted center">前に途中まで作ったものがあれば、名前が違っていても使えます。できている手順は「次へ」で飛ばしてください</p>'}`;
+}
+function goConnect(step, pc = !!(S.connect && S.connect.pc)) {
+  S.connect = step ? { step, pc, at: Date.now() } : null;
+  D.error = '';
+  saveNow(); // ページを開いている間に、アプリが止められることがある
+  show('drive');
 }
 /** わけを画面に出しながら、時間のかかることをする */
 async function busyDrive(work) {
@@ -858,6 +901,7 @@ async function pickKey() {
 }
 function openDrive() {
   if (view !== 'drive') driveFrom = view;
+  if (S.connect) { S.connect.at = Date.now(); save(); }
   show('drive');
   if (D.email && !D.shared) readShared();
 }
@@ -878,6 +922,7 @@ async function forgetDrive() {
   await PhoneBackend.driveForget().catch((e) => toast(e.message));
   Object.assign(D, { email: '', lists: {}, at: {}, kept: new Set(), bad: new Set(), shared: null, error: '' });
   S.drive = { roots: [], off: [] };
+  S.connect = null;
   for (const d of Object.values(S.days)) if (d.copy_offer) dropOffer(d, (id) => !S.mine[id]);
   saveNow();
   refresh();
@@ -894,7 +939,7 @@ function viewWorks() {
   const { r, all, list } = worksList();
   if (!D.email || !r) {
     return `<header><h1>作品</h1></header><div class="card"><p>Google ドライブの作品フォルダを共有すると、スキャンした紙と、PC で描いた絵がここに並びます。</p></div>
-      ${PhoneBackend.isApp ? `<button class="primary big" data-action="drive">${D.email ? '作品のフォルダを選ぶ' : 'Google ドライブとつなぐ'}</button>` : ''}`;
+      ${PhoneBackend.isApp ? `<button class="primary big" data-action="drive">${S.connect ? '続きからつなぐ' : D.email ? '作品のフォルダを選ぶ' : 'Google ドライブとつなぐ'}</button>` : ''}`;
   }
   const label = (x) => (x.kind ? ART_KINDS.find((k) => k.id === x.kind).label.replace('Drawabox', '') : x.name);
   return `<header><h1>作品</h1><span class="chips media">${[['all', 'すべて'], ['paper', '紙'], ['pc', 'SAI2など']].map(([k, t]) => `<button data-action="media" data-media="${k}" class="${k === D.media ? 'on' : ''}">${t}</button>`).join('')}</span></header>
@@ -1206,6 +1251,12 @@ const act = {
   drive: () => openDrive(),
   'drive-close': () => show(driveFrom),
   'drive-key': () => pickKey(),
+  connect: (d) => goConnect('account', !!d.pc),
+  'connect-to': (d) => goConnect(d.step),
+  'connect-move': (d) => goConnect(Connect.move(S.connect, Number(d.n), !!D.email)),
+  'connect-stop': () => goConnect(''),
+  'drive-app': () => PhoneBackend.openDrive().catch((e) => toast(e.message)),
+  give: (d) => PhoneBackend.copyText(d.text).then(() => toast('コピーしました'), (e) => toast(e.message)),
   'email-copy': () => PhoneBackend.copyText(D.email).then(() => toast('コピーしました'), (e) => toast(e.message)),
   shared: () => readShared().then(() => readRoots(S.drive.roots)),
   use: (d, el) => setUse(el.closest('.folder').dataset.id, d.use),
@@ -1304,7 +1355,7 @@ function cannotLoad(e) {
     S.sending = S.sending.filter((f) => files.includes(f));
     const old = Paper.expired(S, todayKey).map((x) => x.file);
     if (old.length) dropScans(old);
-    view = found.length || S.sending.length ? 'papers' : session() ? 'practice' : 'today';
+    view = found.length || S.sending.length ? 'papers' : session() ? 'practice' : Connect.canResume(S.connect, Date.now()) ? 'drive' : 'today';
   } else if (session()) view = 'practice';
   render();
   loop();
